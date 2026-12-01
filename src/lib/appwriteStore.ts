@@ -1,0 +1,518 @@
+import { ID, Permission, Query, Role } from 'appwrite';
+import {
+  APPWRITE_COLLECTIONS,
+  deserializeAdminUserFromAppwrite,
+  deserializeCategoryFromAppwrite,
+  deserializeManagerEmailFromAppwrite,
+  deserializeOrderFromAppwrite,
+  deserializeProductFromAppwrite,
+  deserializeSettingsFromAppwrite,
+  deserializeTrackingFromAppwrite,
+  serializeCategoryForAppwrite,
+  serializeOrderForAppwrite,
+  serializeProductForAppwrite,
+  serializeSettingsForAppwrite,
+  serializeTrackingForAppwrite,
+  serializeUserProfileForAppwrite,
+  toCaseSafeAppwriteId,
+  toSafeAppwriteId,
+} from '../../shared/appwriteSchema';
+import type {
+  AdminUserRecord,
+  Category,
+  CustomerProfile,
+  ManagerRecord,
+  Order,
+  OrderTrackingInfo,
+  Product,
+  StoreSettings,
+} from '../types';
+import {
+  APPWRITE_CONFIG,
+  appwriteAccount,
+  appwriteDatabases,
+  hydrateAppwriteRuntimeConfig,
+  usernameToAppwriteAdminEmail,
+} from './appwrite';
+
+const getDbId = () => APPWRITE_CONFIG.databaseId;
+
+export interface AppwriteAdminSession {
+  role: 'owner' | 'manager';
+  username?: string;
+  email?: string;
+  uid?: string;
+  via: 'credentials';
+}
+
+async function listAllDocuments(collectionId: string, baseQueries: string[] = []): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
+  let cursorAfter: string | null = null;
+  for (let page = 0; page < 25; page++) {
+    const queries = [...baseQueries, Query.limit(100)];
+    if (cursorAfter) queries.push(Query.cursorAfter(cursorAfter));
+    const res = await appwriteDatabases.listDocuments(getDbId(), collectionId, queries);
+    for (const d of res.documents) {
+      out.push(d as unknown as Record<string, unknown>);
+    }
+    if (res.documents.length < 100) break;
+    cursorAfter = res.documents[res.documents.length - 1].$id;
+  }
+  return out;
+}
+
+export async function fetchAppwritePublicCatalog(): Promise<{
+  settings: Partial<StoreSettings> | null;
+  categories: Category[];
+  products: Product[];
+}> {
+  await hydrateAppwriteRuntimeConfig();
+  let settings: Partial<StoreSettings> | null = null;
+  try {
+    const doc = await appwriteDatabases.getDocument(getDbId(), APPWRITE_COLLECTIONS.settings, 'main');
+    settings = deserializeSettingsFromAppwrite(doc as unknown as Record<string, unknown>);
+  } catch {
+    settings = null;
+  }
+
+  const [catDocs, prodDocs] = await Promise.all([
+    listAllDocuments(APPWRITE_COLLECTIONS.categories),
+    listAllDocuments(APPWRITE_COLLECTIONS.products),
+  ]);
+
+  const categories = catDocs
+    .map(deserializeCategoryFromAppwrite)
+    .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+
+  const products = prodDocs
+    .map(deserializeProductFromAppwrite)
+    .sort((a, b) => {
+      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tb - ta;
+    });
+
+  return { settings, categories, products };
+}
+
+type SyncTopic = 'settings' | 'categories' | 'products' | 'orders';
+const SYNC_CHANNEL_NAME = 'newtech_appwrite_sync_v1';
+
+function broadcastSyncTopic(topic: SyncTopic): void {
+  try {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
+    ch.postMessage({ topic, ts: Date.now() });
+    ch.close();
+  } catch {
+    // Ignore environments without BroadcastChannel support
+  }
+}
+
+export function subscribeAppwriteCatalog(handlers: {
+  onSettingsChanged: () => void;
+  onCategoriesChanged: () => void;
+  onProductsChanged: () => void;
+  onOrdersChanged?: () => void;
+}): () => void {
+  if (typeof window === 'undefined') {
+    return () => {};
+  }
+
+  let disposed = false;
+  let lastTriggerAt = 0;
+
+  const triggerSync = (topic?: SyncTopic) => {
+    if (disposed) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const now = Date.now();
+    if (!topic && now - lastTriggerAt < 5000) return;
+    lastTriggerAt = now;
+
+    if (topic === 'orders') {
+      handlers.onOrdersChanged?.();
+      return;
+    }
+    if (topic === 'categories') {
+      handlers.onCategoriesChanged();
+      return;
+    }
+    if (topic === 'products') {
+      handlers.onProductsChanged();
+      return;
+    }
+    if (handlers.onOrdersChanged) {
+      handlers.onOrdersChanged();
+    } else {
+      handlers.onSettingsChanged();
+    }
+  };
+
+  let bc: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      bc.onmessage = (ev: MessageEvent<{ topic?: SyncTopic }>) => {
+        triggerSync(ev.data?.topic);
+      };
+    }
+  } catch {
+    bc = null;
+  }
+
+  const onVisibilityOrFocus = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    triggerSync();
+  };
+
+  window.addEventListener('focus', onVisibilityOrFocus);
+  window.addEventListener('online', onVisibilityOrFocus);
+  document.addEventListener('visibilitychange', onVisibilityOrFocus);
+
+  const intervalMs = handlers.onOrdersChanged ? 20_000 : 45_000;
+  const timerId = window.setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    triggerSync();
+  }, intervalMs);
+
+  return () => {
+    disposed = true;
+    window.clearInterval(timerId);
+    window.removeEventListener('focus', onVisibilityOrFocus);
+    window.removeEventListener('online', onVisibilityOrFocus);
+    document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+    if (bc) {
+      try {
+        bc.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
+}
+
+export async function resolveAppwriteSession(): Promise<{
+  user: { uid: string; email: string; name: string; emailVerified: boolean } | null;
+  adminSession: AppwriteAdminSession | null;
+  profile: CustomerProfile | null;
+}> {
+  await hydrateAppwriteRuntimeConfig();
+
+  let acc: Awaited<ReturnType<typeof appwriteAccount.get>>;
+  try {
+    acc = await appwriteAccount.get();
+  } catch {
+    return { user: null, adminSession: null, profile: null };
+  }
+
+  const uid = acc.$id;
+  const emailLower = (acc.email || '').toLowerCase();
+  const emailVerified = Boolean(acc.emailVerification);
+  const name = acc.name || '';
+
+  let adminSession: AppwriteAdminSession | null = null;
+
+  try {
+    const adminDoc = await appwriteDatabases.getDocument(
+      getDbId(),
+      APPWRITE_COLLECTIONS.adminUsers,
+      toSafeAppwriteId(uid),
+    );
+    const rec = deserializeAdminUserFromAppwrite(adminDoc as unknown as Record<string, unknown>);
+    if (rec.active) {
+      adminSession = {
+        role: rec.role,
+        username: rec.username,
+        email: rec.email || emailLower,
+        uid,
+        via: 'credentials',
+      };
+    }
+  } catch {
+    if (emailLower) {
+      try {
+        const byEmail = await appwriteDatabases.listDocuments(getDbId(), APPWRITE_COLLECTIONS.adminUsers, [
+          Query.equal('email', emailLower),
+          Query.limit(1),
+        ]);
+        const foundDoc = byEmail.documents[0] as unknown as Record<string, unknown> | undefined;
+        if (foundDoc) {
+          const rec = deserializeAdminUserFromAppwrite(foundDoc);
+          if (rec.active) {
+            adminSession = {
+              role: rec.role,
+              username: rec.username,
+              email: rec.email || emailLower,
+              uid,
+              via: 'credentials',
+            };
+          }
+        }
+      } catch {
+        // Ignore query failure
+      }
+    }
+  }
+
+  if (!adminSession) {
+    await appwriteAccount.deleteSession('current').catch(() => {});
+    return { user: null, adminSession: null, profile: null };
+  }
+
+  return {
+    user: { uid, email: emailLower, name, emailVerified },
+    adminSession,
+    profile: null,
+  };
+}
+
+async function clearStaleAppwriteSession(): Promise<void> {
+  try {
+    const current = await appwriteAccount.get();
+    if (current?.$id) {
+      await appwriteAccount.deleteSession('current');
+    }
+  } catch {
+    // No active session or session already invalid
+  }
+}
+
+function isSessionConflictError(err: unknown): boolean {
+  const type =
+    typeof err === 'object' && err !== null && 'type' in err
+      ? String((err as { type?: unknown }).type || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return type === 'user_session_already_exists' || /session is active/i.test(msg);
+}
+
+export async function loginAppwriteAdminCredentials(
+  username: string,
+  password: string,
+): Promise<AppwriteAdminSession> {
+  await hydrateAppwriteRuntimeConfig();
+  if (!APPWRITE_CONFIG.projectId) {
+    throw new Error('لم يتم العثور على معرّف مشروع Appwrite في إعدادات التشغيل.');
+  }
+
+  const email = usernameToAppwriteAdminEmail(username);
+  if (!email || !password) {
+    throw new Error('أدخل البريد الإلكتروني أو اسم المستخدم وكلمة المرور');
+  }
+
+  await clearStaleAppwriteSession();
+
+  try {
+    await appwriteAccount.createEmailPasswordSession(email, password);
+  } catch (err) {
+    if (isSessionConflictError(err)) {
+      await appwriteAccount.deleteSession('current').catch(() => {});
+      await appwriteAccount.deleteSessions().catch(() => {});
+      await appwriteAccount.createEmailPasswordSession(email, password);
+    } else {
+      throw err;
+    }
+  }
+
+  const resolved = await resolveAppwriteSession();
+  if (!resolved.adminSession) {
+    await appwriteAccount.deleteSession('current').catch(() => {});
+    throw new Error(
+      'تم التحقق من الحساب، لكن هذا الحساب غير مفعّل أو غير مصرح له بصلاحيات الإدارة في Appwrite.',
+    );
+  }
+  return resolved.adminSession;
+}
+
+export async function logoutAppwriteSession(): Promise<void> {
+  await appwriteAccount.deleteSession('current').catch(() => {});
+}
+
+export async function createAppwriteJWT(): Promise<string> {
+  const jwt = await appwriteAccount.createJWT();
+  return jwt.jwt;
+}
+
+async function upsertDoc(
+  collectionId: string,
+  docId: string,
+  data: Record<string, unknown>,
+  permissions?: string[],
+): Promise<void> {
+  const safeId = toSafeAppwriteId(docId);
+  try {
+    await appwriteDatabases.updateDocument(getDbId(), collectionId, safeId, data, permissions);
+  } catch {
+    await appwriteDatabases.createDocument(getDbId(), collectionId, safeId, data, permissions);
+  }
+}
+
+export async function saveAppwriteSettings(settings: StoreSettings): Promise<void> {
+  const payload = serializeSettingsForAppwrite(settings);
+  await upsertDoc(APPWRITE_COLLECTIONS.settings, 'main', payload);
+  broadcastSyncTopic('settings');
+}
+
+export async function upsertAppwriteProduct(product: Product): Promise<void> {
+  const safeId = toCaseSafeAppwriteId(product.id || product.sku, 'prod');
+  await upsertDoc(APPWRITE_COLLECTIONS.products, safeId, serializeProductForAppwrite(product));
+  broadcastSyncTopic('products');
+}
+
+export async function deleteAppwriteProduct(id: string): Promise<void> {
+  await appwriteDatabases.deleteDocument(getDbId(), APPWRITE_COLLECTIONS.products, toCaseSafeAppwriteId(id, 'prod'));
+  broadcastSyncTopic('products');
+}
+
+export async function upsertAppwriteCategory(category: Category): Promise<void> {
+  const safeId = toCaseSafeAppwriteId(category.id || category.key, 'cat');
+  await upsertDoc(APPWRITE_COLLECTIONS.categories, safeId, serializeCategoryForAppwrite(category));
+  broadcastSyncTopic('categories');
+}
+
+export async function deleteAppwriteCategory(id: string): Promise<void> {
+  await appwriteDatabases.deleteDocument(getDbId(), APPWRITE_COLLECTIONS.categories, toCaseSafeAppwriteId(id, 'cat'));
+  broadcastSyncTopic('categories');
+}
+
+export async function placeAppwriteOrder(order: Order, uid?: string): Promise<void> {
+  const docId = toSafeAppwriteId(order.orderNo);
+  const docPerms = uid
+    ? [
+        Permission.read(Role.user(uid)),
+        Permission.update(Role.user(uid)),
+        Permission.read(Role.team('admins')),
+        Permission.update(Role.team('admins')),
+        Permission.delete(Role.team('admins')),
+      ]
+    : [
+        Permission.read(Role.team('admins')),
+        Permission.update(Role.team('admins')),
+        Permission.delete(Role.team('admins')),
+      ];
+
+  await upsertDoc(
+    APPWRITE_COLLECTIONS.orders,
+    docId,
+    serializeOrderForAppwrite({ ...order, customerUid: uid || '' }),
+    docPerms,
+  );
+
+  const tracking: OrderTrackingInfo = {
+    orderNo: order.orderNo,
+    status: order.status,
+    itemsCount: order.itemsCount,
+    subtotal: order.subtotal,
+    delivery: order.delivery,
+    total: order.total,
+    deliveryLabel: order.deliveryLabel,
+    deliveryDays: order.deliveryDays,
+    paymentLabel: order.paymentLabel,
+    paymentVerified: order.paymentVerified,
+    itemsSummary: order.items.map((it) => ({ name: it.name, qty: it.qty, price: it.price })),
+    placedAt: order.placedAt,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await upsertDoc(
+    APPWRITE_COLLECTIONS.orderTracking,
+    docId,
+    serializeTrackingForAppwrite(tracking),
+    [
+      Permission.read(Role.any()),
+      Permission.update(Role.team('admins')),
+      Permission.delete(Role.team('admins')),
+    ],
+  );
+  broadcastSyncTopic('orders');
+}
+
+export async function trackAppwriteOrder(orderNo: string): Promise<OrderTrackingInfo | null> {
+  try {
+    const doc = await appwriteDatabases.getDocument(
+      getDbId(),
+      APPWRITE_COLLECTIONS.orderTracking,
+      toSafeAppwriteId(orderNo.toUpperCase()),
+    );
+    return deserializeTrackingFromAppwrite(doc as unknown as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+export async function updateAppwriteOrder(orderId: string, patch: Partial<Order>): Promise<void> {
+  const safeId = toSafeAppwriteId(orderId);
+  const updatedAt = new Date().toISOString();
+  const payload: Record<string, unknown> = { updatedAt };
+  if (patch.status) payload.status = patch.status;
+  if (typeof patch.paymentVerified === 'boolean') payload.paymentVerified = patch.paymentVerified;
+
+  await appwriteDatabases.updateDocument(getDbId(), APPWRITE_COLLECTIONS.orders, safeId, payload);
+  await appwriteDatabases.updateDocument(getDbId(), APPWRITE_COLLECTIONS.orderTracking, safeId, payload).catch(() => {});
+  broadcastSyncTopic('orders');
+}
+
+export async function deleteAppwriteOrder(orderNo: string): Promise<void> {
+  const safeId = toSafeAppwriteId(orderNo.toUpperCase());
+  await appwriteDatabases.deleteDocument(getDbId(), APPWRITE_COLLECTIONS.orderTracking, safeId).catch(() => {});
+  await appwriteDatabases.deleteDocument(getDbId(), APPWRITE_COLLECTIONS.orders, safeId);
+  broadcastSyncTopic('orders');
+}
+
+export async function fetchAppwriteAdminOverview(): Promise<{
+  orders: Order[];
+  managers: ManagerRecord[];
+  credentialManagers: AdminUserRecord[];
+}> {
+  const [orderDocs, mgrDocs, adminDocs] = await Promise.all([
+    listAllDocuments(APPWRITE_COLLECTIONS.orders, [Query.orderDesc('placedAt')]),
+    listAllDocuments(APPWRITE_COLLECTIONS.managerEmails),
+    listAllDocuments(APPWRITE_COLLECTIONS.adminUsers),
+  ]);
+  return {
+    orders: orderDocs.map(deserializeOrderFromAppwrite),
+    managers: mgrDocs.map(deserializeManagerEmailFromAppwrite),
+    credentialManagers: adminDocs
+      .map(deserializeAdminUserFromAppwrite)
+      .filter((u) => u.role === 'manager')
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
+  };
+}
+
+export async function fetchAppwriteCustomerOrders(uid: string): Promise<Order[]> {
+  const docs = await listAllDocuments(APPWRITE_COLLECTIONS.orders, [
+    Query.equal('customerUid', uid),
+    Query.orderDesc('placedAt'),
+  ]);
+  return docs.map(deserializeOrderFromAppwrite);
+}
+
+export async function saveAppwriteCustomerProfile(
+  uid: string,
+  profile: CustomerProfile,
+): Promise<void> {
+  const safeId = toSafeAppwriteId(uid);
+  await upsertDoc(
+    APPWRITE_COLLECTIONS.users,
+    safeId,
+    serializeUserProfileForAppwrite({ ...profile, uid }),
+    [
+      Permission.read(Role.user(uid)),
+      Permission.update(Role.user(uid)),
+      Permission.read(Role.team('admins')),
+    ],
+  );
+}
+
+export async function toggleAppwriteCredentialManager(uid: string, active: boolean): Promise<void> {
+  await appwriteDatabases.updateDocument(getDbId(), APPWRITE_COLLECTIONS.adminUsers, toSafeAppwriteId(uid), {
+    active,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function removeAppwriteCredentialManager(uid: string): Promise<void> {
+  await appwriteDatabases.deleteDocument(getDbId(), APPWRITE_COLLECTIONS.adminUsers, toSafeAppwriteId(uid));
+}
+
+export { ID };

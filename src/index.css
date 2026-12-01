@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+@theme {
+  --color-primary: #E04550;
+  --color-primary-hover: #C93A45;
+  --color-secondary: #1A1818;
+  --font-display: "Almarai", "Tajawal", system-ui, sans-serif;
+  --font-sans: "Tajawal", system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  --color-bg: 255 255 255;
+  --color-primary-rgb: 224 69 80;
+  --color-secondary-rgb: 26 24 24;
+}
+
+html,
+body {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+  overscroll-behavior-y: auto;
+  scrollbar-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
+}
+
+body {
+  font-family: "Tajawal", system-ui, -apple-system, sans-serif;
+  color: #1a1818;
+  background-color: #ffffff;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  #root,
+  main,
+  section,
+  header,
+  footer {
+    max-width: 100%;
+  }
+}
+
+.font-display {
+  font-family: "Almarai", "Tajawal", system-ui, sans-serif;
+}
+
+.warm-wash {
+  background-image:
+    radial-gradient(120% 80% at 100% 0%, #e0455012, transparent 60%),
+    radial-gradient(100% 70% at 0% 100%, #e045500d, transparent 55%);
+}
+
+.clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+
+::selection {
+  background: rgb(224 69 80 / 0.18);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}

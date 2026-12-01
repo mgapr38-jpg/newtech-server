@@ -1,0 +1,278 @@
+{
+  "entities": {
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Public storefront configuration, texts, hero background, contact numbers, services, payment and delivery methods.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "logo": { "type": "string", "maxLength": 500000 },
+        "announce": { "type": "string", "maxLength": 200 },
+        "currency": { "type": "string", "maxLength": 20 },
+        "deliveryFee": { "type": "number" },
+        "freeFrom": { "type": "number" },
+        "heroBadge": { "type": "string", "maxLength": 100 },
+        "heroTitle": { "type": "string", "maxLength": 160 },
+        "heroAccent": { "type": "string", "maxLength": 200 },
+        "heroText": { "type": "string", "maxLength": 500 },
+        "heroImage": { "type": "string", "maxLength": 500000 },
+        "heroCta": { "type": "string", "maxLength": 80 },
+        "heroCta2": { "type": "string", "maxLength": 80 },
+        "catsTitle": { "type": "string", "maxLength": 120 },
+        "catsSubtitle": { "type": "string", "maxLength": 200 },
+        "bestTitle": { "type": "string", "maxLength": 120 },
+        "bestSubtitle": { "type": "string", "maxLength": 200 },
+        "allTitle": { "type": "string", "maxLength": 120 },
+        "allSubtitle": { "type": "string", "maxLength": 200 },
+        "servicesTitle": { "type": "string", "maxLength": 120 },
+        "servicesSubtitle": { "type": "string", "maxLength": 200 },
+        "services": { "type": "array" },
+        "supportTitle": { "type": "string", "maxLength": 120 },
+        "supportSubtitle": { "type": "string", "maxLength": 250 },
+        "supportNote": { "type": "string", "maxLength": 200 },
+        "supportPhones": { "type": "array" },
+        "footerNote": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "whatsappButton": { "type": "boolean" },
+        "whatsappMessage": { "type": "string", "maxLength": 300 },
+        "facebookUrl": { "type": "string", "maxLength": 400 },
+        "facebookButton": { "type": "boolean" },
+        "paymentMethods": { "type": "array" },
+        "deliveryMethods": { "type": "array" },
+        "androidPackageName": { "type": "string", "maxLength": 160 },
+        "androidSha256": { "type": "string", "maxLength": 200 },
+        "promoPopupEnabled": { "type": "boolean" },
+        "promoPopupTitle": { "type": "string", "maxLength": 160 },
+        "promoPopupSubtitle": { "type": "string", "maxLength": 600 },
+        "promoPopupBadge": { "type": "string", "maxLength": 80 },
+        "promoPopupMediaType": { "type": "string", "enum": ["image", "video"] },
+        "promoPopupMediaUrl": { "type": "string", "maxLength": 600000 },
+        "promoPopupCtaLabel": { "type": "string", "maxLength": 80 },
+        "promoPopupCtaLink": { "type": "string", "maxLength": 400 },
+        "promoOffers": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeName"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Store product category or subcategory with optional icon image.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "key": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 160 },
+        "blurb": { "type": "string", "maxLength": 240 },
+        "icon": { "type": "string", "maxLength": 60 },
+        "iconImage": { "type": "string", "maxLength": 500000 },
+        "order": { "type": "number" },
+        "parent": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["key", "label"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Audio product with pricing, images, features, and owner rating.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "sku": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 240 },
+        "category": { "type": "string", "maxLength": 128 },
+        "price": { "type": "number" },
+        "oldPrice": { "type": "number" },
+        "badge": { "type": "string", "maxLength": 80 },
+        "rating": { "type": "number" },
+        "ownerRating": { "type": "number" },
+        "desc": { "type": "string", "maxLength": 4000 },
+        "features": { "type": "array" },
+        "image": { "type": "string", "maxLength": 500000 },
+        "images": { "type": "array" },
+        "credit": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "name", "category", "price"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order containing delivery details, payment reference, and items.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "orderNo": { "type": "string", "maxLength": 64, "pattern": "^NT-[0-9]{6}-[0-9]{4}$" },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "items": { "type": "array" },
+        "itemsCount": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "delivery": { "type": "number" },
+        "total": { "type": "number" },
+        "deliveryKey": { "type": "string", "maxLength": 64 },
+        "deliveryLabel": { "type": "string", "maxLength": 160 },
+        "deliveryDays": { "type": "string", "maxLength": 120 },
+        "customer": { "type": "object" },
+        "payment": { "type": "string", "maxLength": 64 },
+        "paymentLabel": { "type": "string", "maxLength": 160 },
+        "paymentRef": { "type": "string", "maxLength": 160 },
+        "paymentProof": { "type": "string", "maxLength": 500000 },
+        "paymentVerified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["new", "preparing", "shipped", "done", "cancelled"] },
+        "placedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNo", "items", "total", "customer", "status"]
+    },
+    "OrderTracking": {
+      "title": "OrderTracking",
+      "description": "PII-free public tracking projection keyed by exact orderNo.",
+      "type": "object",
+      "properties": {
+        "orderNo": { "type": "string", "maxLength": 64, "pattern": "^NT-[0-9]{6}-[0-9]{4}$" },
+        "status": { "type": "string", "enum": ["new", "preparing", "shipped", "done", "cancelled"] },
+        "itemsCount": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "delivery": { "type": "number" },
+        "total": { "type": "number" },
+        "deliveryLabel": { "type": "string", "maxLength": 160 },
+        "deliveryDays": { "type": "string", "maxLength": 120 },
+        "paymentLabel": { "type": "string", "maxLength": 160 },
+        "paymentVerified": { "type": "boolean" },
+        "itemsSummary": { "type": "array" },
+        "placedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNo", "status", "total"]
+    },
+    "ManagerEmail": {
+      "title": "ManagerEmail",
+      "description": "Authorized Google-email manager record.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 180 },
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["manager"] },
+        "active": { "type": "boolean" },
+        "addedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "active"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Cloud credential-authenticated owner or manager profile mapped to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 180 },
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "manager"] },
+        "active": { "type": "boolean" },
+        "addedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "email", "role", "active"]
+    },
+    "AdminConfigLock": {
+      "title": "AdminConfigLock",
+      "description": "Immutable first-run bootstrap lock preventing unauthorized owner takeover.",
+      "type": "object",
+      "properties": {
+        "locked": { "type": "boolean" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "lockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["locked", "ownerUid", "lockedAt"]
+    },
+    "StoreBackupMeta": {
+      "title": "StoreBackupMeta",
+      "description": "Cloud snapshot metadata for catalog and settings backup.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 160 },
+        "trigger": { "type": "string", "enum": ["auto", "manual"] },
+        "productsCount": { "type": "number" },
+        "categoriesCount": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "totalBytes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "trigger", "productsCount", "categoriesCount", "chunkCount", "createdAt"]
+    },
+    "StoreBackupChunk": {
+      "title": "StoreBackupChunk",
+      "description": "Chunked JSON payload segment for cloud backups.",
+      "type": "object",
+      "properties": {
+        "index": { "type": "number" },
+        "data": { "type": "string", "maxLength": 450000 }
+      },
+      "required": ["index", "data"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private customer profile information.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 180 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "city": { "type": "string", "maxLength": 100 },
+        "address": { "type": "string", "maxLength": 300 },
+        "favorites": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid"]
+    }
+  },
+  "firestore": {
+    "/store_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Public storefront configuration."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Store categories and subcategories."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Store product catalog."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Full order documents with customer PII."
+    },
+    "/order_tracking/{orderNo}": {
+      "schema": { "$ref": "#/entities/OrderTracking" },
+      "description": "PII-free tracking status documents indexed by orderNo."
+    },
+    "/manager_emails/{emailKey}": {
+      "schema": { "$ref": "#/entities/ManagerEmail" },
+      "description": "Google email allowlist for store managers."
+    },
+    "/admin_users/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Username/password admin & manager profiles in Firebase Auth."
+    },
+    "/admin_config/{configId}": {
+      "schema": { "$ref": "#/entities/AdminConfigLock" },
+      "description": "Immutable admin bootstrap lock singleton."
+    },
+    "/store_backups/{backupId}": {
+      "schema": { "$ref": "#/entities/StoreBackupMeta" },
+      "description": "Cloud catalog backup snapshots."
+    },
+    "/store_backups/{backupId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/StoreBackupChunk" },
+      "description": "Chunked JSON data for cloud backups."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private customer account profile."
+    }
+  }
+}

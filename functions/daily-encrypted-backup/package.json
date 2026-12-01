@@ -1,0 +1,10 @@
+{
+  "name": "daily-encrypted-backup",
+  "version": "1.0.0",
+  "description": "Appwrite Cloud Function (Free-plan friendly) for daily AES-256-GCM encrypted store backups with SHA-256 verification and 7-backup retention.",
+  "type": "module",
+  "main": "src/main.js",
+  "dependencies": {
+    "node-appwrite": "^32.5.0"
+  }
+}

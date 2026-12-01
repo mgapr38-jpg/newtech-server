@@ -1,0 +1,1370 @@
+{
+  "backedUpAt": "2026-11-28T08:14:01.237Z",
+  "source": "https://new-tech-sound.ai.studio/api/store/public + local data/",
+  "settings": {
+    "storeName": "New Tech",
+    "tagline": "صوت نقي · جودة عالية",
+    "logo": "/store-images/77388404f5ea.jpg",
+    "announce": "New Tech -نـيـو تـــيـــك",
+    "currency": "ج.م",
+    "deliveryFee": 50,
+    "freeFrom": 0,
+    "heroBadge": "مجموعة 2026",
+    "heroTitle": "New Tech-نــيــو تيـك",
+    "heroAccent": "أهلاً بك في نيو تك.. وجهتك المتكاملة لكل حلول الصوت",
+    "heroText": "سماعات، امبليفايرات ،مايكات، وإكسسوارات صوت بجودة احترافية — مع توصيل سريع لكل المحافظات.",
+    "heroImage": "/store-images/8e995203a8c0.png",
+    "heroCta": "تسوّق الآن",
+    "heroCta2": "أجهزة الأمبليفاير",
+    "catsTitle": "تسوّق حسب التصنيف",
+    "catsSubtitle": "اختر ما يناسب استماعك",
+    "bestTitle": "الأكثر مبيعًا",
+    "bestSubtitle": "اختيارات عملائنا هذا الشهر",
+    "allTitle": "كل المنتجات",
+    "allSubtitle": "كل ما تحتاجه لصوت أفضل",
+    "servicesTitle": "الضمان والخدمات",
+    "servicesSubtitle": "كل خدمات ما بعد البيع في مكان واحد",
+    "services": [
+      {
+        "icon": "wrench",
+        "text": "ضمان على جميع مضخمات الصوت ضد عيوب الصناعة.",
+        "title": "ضمان سنة كاملة ضد عيوب الصناعة"
+      },
+      {
+        "icon": "refresh",
+        "text": "لو المنتج لم يناسبك، استبدله خلال أسبوعين بحالته الأصلية.",
+        "title": "استبدال خلال 14 يوم"
+      },
+      {
+        "icon": "truck",
+        "text": "تسليم سريع مع إمكانية التوصيل المجاني للطلبات الكبيرة.",
+        "title": "توصيل لكل المحافظات"
+      },
+      {
+        "icon": "badge",
+        "text": "فحص جودة لكل جهاز قبل الشحن.",
+        "title": "منتجات أصلية"
+      },
+      {
+        "icon": "wrench",
+        "text": "فحص وإصلاح في مركز خدمة معتمد.",
+        "title": "صيانة بعد البيع"
+      },
+      {
+        "icon": "headset",
+        "text": "نساعدك في اختيار الأنسب لاستماعك.",
+        "title": "دعم فني"
+      },
+      {
+        "icon": "headset",
+        "text": "https://www.facebook.com/share/1QYf1mkeNQ/?mibextid=wwXIfr",
+        "title": "facebook"
+      }
+    ],
+    "supportTitle": "الدعم الفني",
+    "supportSubtitle": "فريقنا جاهز يساعدك تختار الصح — اتصل أو راسلنا في أي وقت",
+    "supportNote": "متاحون من علي مدار  الأسبوع ، من 10 ص إلى 10 م",
+    "supportPhones": [
+      {
+        "note": "من 10 ص إلى 10 م",
+        "label": "الدعم الفني",
+        "number": "011 55776074"
+      }
+    ],
+    "footerNote": "صور المنتجات من شركة New Tech — كل حلول الصوت والأنظمة الذكية في مكان واحد.. بجودة تستحق الثقة",
+    "phone": "01148858921",
+    "whatsapp": "201155776074",
+    "whatsappButton": true,
+    "whatsappMessage": "مرحبًا! أريد الاستفسار عن منتجات {store}.",
+    "paymentMethods": [
+      {
+        "key": "cod",
+        "hint": "تدفع عربونا مقدما وتدفع نقدًا عند وصول الطلب",
+        "label": "الدفع عند الاستلام",
+        "proof": true,
+        "details": "",
+        "enabled": true
+      },
+      {
+        "key": "transfer",
+        "hint": "حوّل المبلغ ثم أدخل رقم العملية",
+        "label": "تحويل بنكي / محفظة/My Fawry",
+        "proof": true,
+        "details": "نظام الدفع الالكتروني انستا باي او محفظه \n\nرقم الدفع الالكتروني \nانستا باي \nمحفظه \nmyfawry\n01090443874\nMOSTAFA Adel Ahmed \n\nhttps://ipn.eg/S/biluf/instapay/9Yovi8\n \nاضغط الرابط لارسال نقود الى \nbiluf@instapay \nPowered by InstaPay",
+        "enabled": true
+      }
+    ],
+    "deliveryMethods": [
+      {
+        "fee": 120,
+        "key": "normal",
+        "days": "نفس اليوم",
+        "label": "توصيل داخل القاهرة والجيزة",
+        "enabled": true
+      },
+      {
+        "fee": 120,
+        "key": "pickup",
+        "days": "حسب الموعد المتفق عليه",
+        "label": "شحن محافظات",
+        "enabled": true
+      }
+    ],
+    "facebookUrl": "https://www.facebook.com/share/1Cacfjre9W/?mibextid=wwXIfr",
+    "facebookButton": true
+  },
+  "categories": [
+    {
+      "id": "cat-hxzrq",
+      "key": "cat-hxzrq",
+      "label": "مايك هاند سلك Mic Wired",
+      "blurb": "",
+      "icon": "other",
+      "iconImage": "",
+      "order": 1,
+      "parent": "cat-1m1tl"
+    },
+    {
+      "id": "cat-b2as1",
+      "key": "cat-b2as1",
+      "label": "امبليفيرات ديسك توب ( مكتبي)",
+      "blurb": "مضخم صوت",
+      "icon": "other",
+      "iconImage": "/store-images/a961ce35e4f8.jpeg",
+      "order": 1,
+      "parent": "amps"
+    },
+    {
+      "id": "headphones",
+      "key": "headphones",
+      "label": "سماعات سقف",
+      "blurb": "لاسلكية · استوديو · رياضية",
+      "icon": "headphones",
+      "iconImage": "/store-images/f485668126ad.jpeg",
+      "order": 1,
+      "parent": "accessories"
+    },
+    {
+      "id": "cat-hzcnd",
+      "key": "cat-hzcnd",
+      "label": "Wireless Microphone مايك هاند لاسلكي",
+      "blurb": "",
+      "icon": "other",
+      "iconImage": "",
+      "order": 2,
+      "parent": "cat-1m1tl"
+    },
+    {
+      "id": "cat-b4vxa",
+      "key": "cat-b4vxa",
+      "label": "امبليفاير حائط اسمارت",
+      "blurb": "مضخمات صوت احترافية",
+      "icon": "amps",
+      "iconImage": "/store-images/32db93db65ba.jpeg",
+      "order": 2,
+      "parent": "amps"
+    },
+    {
+      "id": "cat-avvqr",
+      "key": "cat-avvqr",
+      "label": "سماعات حائط",
+      "blurb": "استديو",
+      "icon": "other",
+      "iconImage": "/store-images/31e5f6822570.png",
+      "order": 2,
+      "parent": "accessories"
+    },
+    {
+      "id": "amps",
+      "key": "amps",
+      "label": "قسم امبليفاير  (مضحم صوت)",
+      "blurb": "أجهزة صوت احترافية",
+      "icon": "amps",
+      "iconImage": "/store-images/f7745532cc66.jpg",
+      "order": 2,
+      "parent": ""
+    },
+    {
+      "id": "cat-i2ffo",
+      "key": "cat-i2ffo",
+      "label": "مايك لاسلكي رأس  .Wireless Microphone Head set",
+      "blurb": "",
+      "icon": "other",
+      "iconImage": "",
+      "order": 3,
+      "parent": "cat-1m1tl"
+    },
+    {
+      "id": "accessories",
+      "key": "accessories",
+      "label": "قسم السماعات",
+      "blurb": "كيبلات ومحولات وحافظات",
+      "icon": "accessories",
+      "iconImage": "/store-images/ac3fc37801d6.png",
+      "order": 3,
+      "parent": ""
+    },
+    {
+      "id": "cat-i82gk",
+      "key": "cat-i82gk",
+      "label": "ميكروفونات إذاعة و ميجافون  Horn - Yount",
+      "blurb": "",
+      "icon": "other",
+      "iconImage": "",
+      "order": 4,
+      "parent": "accessories"
+    },
+    {
+      "id": "cat-hkfpc",
+      "key": "cat-hkfpc",
+      "label": "سماعات مساجد",
+      "blurb": "",
+      "icon": "other",
+      "iconImage": "/store-images/74b8f1860560.png",
+      "order": 4,
+      "parent": "accessories"
+    },
+    {
+      "id": "cat-fpuv1",
+      "key": "cat-fpuv1",
+      "label": "عروض وخصومات ساوند سيستم",
+      "blurb": "",
+      "icon": "other",
+      "iconImage": "",
+      "order": 4,
+      "parent": ""
+    },
+    {
+      "id": "cat-ikpjv",
+      "key": "cat-ikpjv",
+      "label": "Subwoofer speakers",
+      "blurb": "",
+      "icon": "other",
+      "iconImage": "",
+      "order": 5,
+      "parent": "accessories"
+    },
+    {
+      "id": "cat-7jtzw",
+      "key": "cat-7jtzw",
+      "label": "ميكسارات صوت mixer Powered",
+      "blurb": "استوديو",
+      "icon": "other",
+      "iconImage": "/store-images/ebf594f54561.jpeg",
+      "order": 5,
+      "parent": ""
+    },
+    {
+      "id": "cat-1m1tl",
+      "key": "cat-1m1tl",
+      "label": "Broadcast microphone مايكات",
+      "blurb": "استوديو",
+      "icon": "other",
+      "iconImage": "",
+      "order": 5,
+      "parent": ""
+    },
+    {
+      "id": "cat-iemez",
+      "key": "cat-iemez",
+      "label": "stand Speaker -Mic stand",
+      "blurb": "",
+      "icon": "other",
+      "iconImage": "",
+      "order": 6,
+      "parent": ""
+    }
+  ],
+  "products": [
+    {
+      "id": "NT-XJXQW3",
+      "sku": "NT-XJXQW3",
+      "name": "سماعة سقف PHILIPS-524",
+      "category": "headphones",
+      "price": 285,
+      "oldPrice": null,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "",
+      "features": [
+        "سماعة سقف مدمجه فريم ماركة PHILIPS ٦وات /١٨ سم فريم"
+      ],
+      "image": "/store-images/979adc3fa0dd.png",
+      "images": [
+        "/store-images/979adc3fa0dd.png",
+        "/store-images/c61b1863f70f.png"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-26T12:51:56.213804+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "NT-X84JXI",
+      "sku": "NT-X84JXI",
+      "name": "powered mixer - 99 effects - channel 8",
+      "category": "cat-7jtzw",
+      "price": 9500,
+      "oldPrice": null,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "",
+      "features": [
+        "جهاز يحتوي على 8 قنوات مستقلة، وكل قناة تحتوي على:",
+        "مدخل ميكروفون XLR.",
+        "مدخل Line Jack مقاس 6.35mm.",
+        "Gain للتحكم في حساسية الإشارة الداخلة.",
+        "PAD -10dB لتقليل مستوى الإشارة القوية.",
+        "High للتحكم في الترددات العالية.",
+        "Mid للتحكم في الترددات المتوسطة.",
+        "Low للتحكم في الترددات المنخفضة.",
+        "AUX للتحكم في إرسال الصوت إلى مسار مساعد.",
+        "EFX للتحكم في إرسال الصوت للمؤثرات.",
+        "PAN لتحديد توزيع الصوت يمينًا ويسارًا.",
+        "PFL للاستماع المنفرد ومراقبة القناة.",
+        "Channel Fader للتحكم في مستوى صوت كل قناة.",
+        "ميزة مهمة: إمكانية ضبط كل ميكروفون أو مصدر صوت بشكل مستقل، مع التحكم في طبقته ومستوى صوته قبل وصوله إلى المخرج الرئيسي."
+      ],
+      "image": "/store-images/f7041b0bd698.jpeg",
+      "images": [
+        "/store-images/f7041b0bd698.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-26T07:21:18.290226+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "NT-WN2W0T",
+      "sku": "NT-WN2W0T",
+      "name": "أمبليفاير حائط 100 وات بشاشة لمس Wall Mounted Amplifier Hi-Fi",
+      "category": "cat-b4vxa",
+      "price": 4000,
+      "oldPrice": 4500,
+      "badge": "",
+      "rating": 5.5,
+      "desc": "Smart Wall Amplifier 100W – 4 Channel\n\nأمبليفاير حائطي ذكي بشاشة لمس – قدرة إجمالية 100 وات\n\nتحكم ذكي في الصوت والترفيه من مكان واحد!\n\nاستمتع بتجربة صوتية عصرية مع الأمبليفاير الحائطي الذكي، الذي يجمع بين الأداء الصوتي القوي والتصميم الأنيق وسهولة التحكم. \nحل عملي ومتكامل لأنظمة الصوت المنزلية والـ Smart Home،\n حيث يمكنك تشغيل الموسيقى والفيديوهات والتحكم في مصادر الصوت المختلفة من خلال شاشة لمس ملونة أو الريموت كنترول\n️ شاشة التحكم الذكية\n\nيتميز الجهاز بشاشة ملونة تعمل باللمس، توفر واجهة استخدام سهلة ومنظمة، وتتيح الوصول السريع إلى وظائف التشغيل المختلفة:\n\n* Music\n* Bluetooth\n* AUX IN\n* Radio\n* Clock\n* Movie\n* File\n* Setup",
+      "features": [
+        "* 100W Total Output Power: قدرة إجمالية 100 وات.",
+        "Product Type",
+        "Smart Wall Amplifier",
+        "Total Output Power",
+        "100W",
+        "Audio Channels",
+        "4 Channels",
+        "Output Power",
+        "4 × 25W",
+        "Display",
+        "Color Touch Screen",
+        "Wireless Connection",
+        "Bluetooth",
+        "USB",
+        "Supported",
+        "Memory Card",
+        "TF / Micro SD",
+        "Audio Input",
+        "AUX IN",
+        "Radio",
+        "FM Radio",
+        "Video Playbac",
+        "USB Video Playbac",
+        "Doorbell",
+        "Support",
+        "Control",
+        "Touch Screen & Remote Control"
+      ],
+      "image": "/store-images/80cf3d5e1d12.jpeg",
+      "images": [
+        "/store-images/80cf3d5e1d12.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-25T21:32:08.808036+00:00",
+      "ownerRating": 5.5
+    },
+    {
+      "id": "Sx-1603",
+      "sku": "Sx-1603",
+      "name": "سماعة  Sony spot 6wصوت نقي وتصميم مخفيVolt",
+      "category": "headphones",
+      "price": 485,
+      "oldPrice": null,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "سماعة سبوت سقف 10 وات باللون , ابيض ، مناسبة للممرات والجبس بورد ، للمحلات التجاريه و المصانع و المنازل بتصميم أنيق وحجم صغير مع صوت واضح ونقي",
+      "features": [
+        "Spk SONY",
+        "• PUBLIC ADDRESS SYSTEMS",
+        "10cm spot",
+        "70v-110v",
+        "• RATED POWER: 6W",
+        "•IMPEDANCE: 8 OHM"
+      ],
+      "image": "/store-images/400530484ab3.jpeg",
+      "images": [
+        "/store-images/400530484ab3.jpeg",
+        "/store-images/d3d7d080a2f2.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-24T19:03:18.23315+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "NT-V1GCCR",
+      "sku": "Ss20w",
+      "name": "سماعة سقف JBL Two-Way بقدرة 15 وات | صوت نقي بفلاتر صوتية داخلية",
+      "category": "headphones",
+      "price": 800,
+      "oldPrice": null,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "تقنية Two-Way Speaker للحصول على صوت أكثر وضوحًا وتوازنًا.\nفلاتر صوتية (Crossovers) ومكثفات داخلية لتحسين جودة الصوت.\nقدرة تشغيل 15 وات.\nصوت نقي وتوزيع ممتاز للترددات.\nتصميم أنيق باللون الأبيض يناسب جميع الديكورات.\nسهلة التركيب داخل الأسقف الجبسية.\nخامات عالية الجودة لضمان عمر افتراضي طويل.\nمناسبة للمنازل، الفيلات، المكاتب، الشركات، المحلات، العيادات، المساجد والكافيهات.\nسماعه تو واي سبيكر قوية تتميز بتوزيع الصوت علي سماعتين بداخل\nالسماعه",
+      "features": [
+        "النوع: سماعة سقفJBL",
+        "التقنية: Two-Way Speaker",
+        "القدرة: 15 وات",
+        "300MRS",
+        "الفلاتر الصوتية: Crossovers داخلية",
+        "المكثفات: مدمجة",
+        "اللون: أبيض",
+        "طريقة التركيب: Ceiling Mount",
+        "الاستخدام: أنظمة الصوت المنزلية والتجارية",
+        "لماذا تختار SS20W؟",
+        "تتميز SS20W عن السماعات التقليدية بوجود دائرة إلكترونية لفصل الترددات",
+        "مما يمنحك:صوتًا أكثر نقاءً ووضوحًا.",
+        "تفاصيل أفضل للموسيقى والكلام.",
+        "توزيعًا متوازنًا للترددات العالية والمنخفضة.",
+        "أداءً ثابتًا حتى مع التشغيل لفترات طويلة.",
+        "تجربة استماع احترافية تناسب جميع الاستخدامات."
+      ],
+      "image": "/store-images/4329c4e07b64.jpeg",
+      "images": [
+        "/store-images/4329c4e07b64.jpeg",
+        "/store-images/f3f78afbc812.jpeg",
+        "/store-images/31da67df3269.jpeg",
+        "/store-images/3deb881d3f60.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-24T18:38:58.625885+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "Ss30w",
+      "sku": "Ss30w",
+      "name": "سماعة سقف  JBL Ss-30w 22cm",
+      "category": "headphones",
+      "price": 750,
+      "oldPrice": null,
+      "badge": "",
+      "rating": 4.4,
+      "desc": "سماعة سقف JBL SS-30W  معدن بالكامل مزوده بشبكه حمايه من الاتربه مخصصه  لأنظمة النداء العام والموسيقى الهادئة \nفي المحلات، العيادات، المكاتب، والشركات،المصانع ، للمنزل .",
+      "features": [
+        "٠ القدرة الصوتية: أقصى قدرة تحمل 30 وات",
+        "(قدرة تشغيل مقننة 3 وات).",
+        "٠ نظام التشغيل: مزودة بمحول خطي 100 فولت للتحكم الدقيق في مستوى الصوت وتوصيل أكثر من سماعة بكفاءة عالية",
+        "(6W / 3W / 1.5W).",
+        "نقطة تعداد المقاومة: 8 أوم للتشغيل المباشر.",
+        "نقطة تعداد التصميم: هيكل معدني متين بمشابك تثبيت سريعة للأسقف المعلقة (الجبس بورد)."
+      ],
+      "image": "/store-images/0242e8ae8d8c.jpeg",
+      "images": [
+        "/store-images/0242e8ae8d8c.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-24T18:21:03.266744+00:00",
+      "ownerRating": 4.4
+    },
+    {
+      "id": "ss30w",
+      "sku": "ss30w",
+      "name": "سماعة سقف  Sony Ss-30w 22cm",
+      "category": "headphones",
+      "price": 700,
+      "oldPrice": null,
+      "badge": "",
+      "rating": 5.4,
+      "desc": "سماعة سقف SONY SS-30W  معدن بالكامل مزوده بشبكه حمايه من الاتربه مخصصه  لأنظمة النداء العام والموسيقى الهادئة \nفي المحلات، العيادات، المكاتب، والشركات،المصانع ، للمنزل .",
+      "features": [
+        "٠ القدرة الصوتية: أقصى قدرة تحمل 30 وات",
+        "(قدرة تشغيل مقننة 3 وات).",
+        "٠ نظام التشغيل: مزودة بمحول خطي 100 فولت للتحكم الدقيق في مستوى الصوت وتوصيل أكثر من سماعة بكفاءة عالية",
+        "(6W / 3W / 1.5W).",
+        "نقطة تعداد المقاومة: 8 أوم للتشغيل المباشر.",
+        "نقطة تعداد التصميم: هيكل معدني متين بمشابك تثبيت سريعة للأسقف المعلقة (الجبس بورد)."
+      ],
+      "image": "/store-images/64595b743da8.jpeg",
+      "images": [
+        "/store-images/64595b743da8.jpeg",
+        "/store-images/d55f9c4c7778.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-24T18:13:20.388954+00:00",
+      "ownerRating": 5.4
+    },
+    {
+      "id": "NT-V03D6D",
+      "sku": "JBL748",
+      "name": "JBL 748 Ceiling Speaker سماعة سقف 20cm",
+      "category": "headphones",
+      "price": 1200,
+      "oldPrice": null,
+      "badge": "مميز",
+      "rating": 5.5,
+      "desc": "سماعة سقفJBL احترافية بتقنية Two Way Speaker، \nمزودة بفلاتر ومكثفات لتنقية الصوت وضوحاً عالياً \nوتفاصيل صوتية ممتازة مع غطاء Magnetic سهل الفك والتركيب.\nالسماعه فيها فلاتر ومكثفات وتويتر صوت \n لتنقية الصوت لاعلي درجة نقاء ووضوح\n\nالسماعه tow way speaker بتوزع الـ Bass و الـ Tribble بين السماعتين\n\nتتكون من سماعة للـ Bass و سماعه للـ Tribble\n\nبوردة لتوزيع الصوت بين البيز والتريبل\n\nغطاء Magnetic سهل الفك والتركيب للسهولة التنظيف",
+      "features": [
+        "الموديل: SPK JBL 748",
+        ". القدرة الكهربائية: 25 وات (25W)",
+        ". المقاومة: 8 أوم (8 Ohm)",
+        ". النظام الصوتي: ثنائي الاتجاه (Two-way)",
+        "مع مضخم صوت مزدوج (Double Woofer)",
+        ". القطر الخارجي:20سم (20cm)",
+        ".التصميم: بدون إطار خارجي ظاهر (Frameless) مع شبكة أمامية دائرية بيضاء",
+        ". نوع التوصيل: تعمل بنظام الأوم المباشر (تحتوي على دائرة كروس أوفر ومكثف لتنقية الصوت دون محول فولت)"
+      ],
+      "image": "/store-images/1a04c63e5f7e.jpeg",
+      "images": [
+        "/store-images/1a04c63e5f7e.jpeg",
+        "/store-images/38e460fa24b1.jpeg",
+        "/store-images/35de70a461d1.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-24T18:00:53.743582+00:00",
+      "ownerRating": 5.5
+    },
+    {
+      "id": "NT-UVHU2B",
+      "sku": "NT-UVHU2B",
+      "name": "JBL 758 Ceiling Speaker سماعة سقف 22cm",
+      "category": "headphones",
+      "price": 1450,
+      "oldPrice": 1500,
+      "badge": "",
+      "rating": 5.5,
+      "desc": "سماعة سقفJBL احترافية بتقنية Two Way Speaker، \nمزودة بفلاتر ومكثفات لتنقية الصوت وضوحاً عالياً \nوتفاصيل صوتية ممتازة مع غطاء Magnetic سهل الفك والتركيب.\nالسماعه فيها فلاتر ومكثفات وتويتر صوت \n لتنقية الصوت لاعلي درجة نقاء ووضوح\n\nالسماعه tow way speaker بتوزع الـ Bass و الـ Tribble بين السماعتين\n\nتتكون من سماعة للـ Bass و سماعه للـ Tribble\n\nبوردة لتوزيع الصوت بين البيز والتريبل\n\nغطاء Magnetic سهل الفك والتركيب للسهولة التنظيف",
+      "features": [
+        ". الموديل: SPK JBL 758",
+        ". القدرة الكهربائية: 30 وات (30W)",
+        ". المقاومة: 8 أوم (8 Ohm)",
+        ". النظام الصوتي: ثنائي الاتجاه (Two-way) مع مضخم صوت مزدوج (Double Woofer)",
+        ". القطر الخارجي: 22سم (22CM)",
+        ".التصميم: بدون إطار خارجي ظاهر (Frameless) مع شبكة أمامية دائرية بيضاء",
+        ". نوع التوصيل: تعمل بنظام الأوم المباشر (تحتوي على دائرة كروس أوفر ومكثف لتنقية الصوت دون محول فولت)"
+      ],
+      "image": "/store-images/1c03f3c69a6e.jpeg",
+      "images": [
+        "/store-images/1c03f3c69a6e.jpeg",
+        "/store-images/ace3128a316e.jpeg",
+        "/store-images/01d4fba9a4cf.jpeg",
+        "/store-images/da4f2a654ca4.jpeg"
+      ],
+      "credit": "New tech",
+      "createdAt": "2026-11-24T15:52:10.578477+00:00",
+      "ownerRating": 5.5
+    },
+    {
+      "id": "NT-UUTTWR",
+      "sku": "NT-UUTTWR",
+      "name": "باقة الصوت المنزلي 8 سماعات سقف JBL + Amplifier KH1010",
+      "category": "cat-fpuv1",
+      "price": 5400,
+      "oldPrice": 6350,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "",
+      "features": [
+        "8 سماعات سقف JBL SS50W 🔈🔈🔈🔈",
+        "( ابيض) 19 cm",
+        "‎7.5 بوصة",
+        "10 w",
+        "8 ohm",
+        "Amplifier music100w",
+        "يدعم البلوتوث وكارت ميمورى وفلاشة USB",
+        "ريموت كنترول ورارديو 😍",
+        "مع امكانية توصيله بالشاشة بوصلة AUX💪",
+        "ضمان لمدة سنه ضد عيوب الصناعه",
+        "شحن جميع المحافظات 🚀🚀🚛🚛🚚"
+      ],
+      "image": "/store-images/d3b6de40fdc4.png",
+      "images": [
+        "/store-images/d3b6de40fdc4.png",
+        "/store-images/9d1f2b584847.jpeg",
+        "/store-images/b7fff95701f6.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-24T15:33:30.518874+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "NT-UUOHFQ",
+      "sku": "NT-UUOHFQ",
+      "name": "– باقة الصوت المنزلي 6 سماعات سقف JBL + Amplifier KH1010",
+      "category": "cat-fpuv1",
+      "price": 4500,
+      "oldPrice": 5250,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "6 سماعة سقف JBL SS50W 🔈🔈🔈🔈\n( ابيض) 19 cm\n‎7.5 بوصة\n10 w\n8 ohm\nAmplifier music100w\nيدعم البلوتوث وكارت ميمورى وفلاشة USB\nريموت كنترول ورارديو 😍\nمع امكانية توصيله بالشاشة بوصلة AUX💪\nضمان لمدة سنه ضد عيوب الصناعه\nشحن جميع المحافظات 🚀🚀🚛🚛🚚",
+      "features": [],
+      "image": "/store-images/70a8d1b4ed9a.png",
+      "images": [
+        "/store-images/70a8d1b4ed9a.png",
+        "/store-images/25e53526f5a2.jpeg",
+        "/store-images/57b05c554d86.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-24T15:29:21.22385+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "NT-TYXYDT",
+      "sku": "NT-TYXYDT",
+      "name": "باقة الصوت المنزلي 4 سماعات سقف JBL + Amplifier KH1010",
+      "category": "cat-fpuv1",
+      "price": 3600,
+      "oldPrice": 4150,
+      "badge": "مميز",
+      "rating": 4.4,
+      "desc": "",
+      "features": [
+        "4سماعة سقف JBL SS50W 🔈🔈🔈🔈",
+        "( ابيض) 19 cm",
+        "‎7.5 بوصة",
+        "10 w",
+        "8 ohm",
+        "Amplifier music100w",
+        "يدعم البلوتوث وكارت ميمورى وفلاشة USB",
+        "ريموت كنترول ورارديو 😍",
+        "مع امكانية توصيله بالشاشة بوصلة AUX💪",
+        "ضمان لمدة سنه ضد عيوب الصناعه",
+        "شحن جميع المحافظات 🚀🚀🚛🚛🚚"
+      ],
+      "image": "/store-images/18500260dfb9.png",
+      "images": [
+        "/store-images/18500260dfb9.png",
+        "/store-images/afc5e9168f49.jpeg",
+        "/store-images/17c02646fabd.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-24T00:40:55.242915+00:00",
+      "ownerRating": 4.4
+    },
+    {
+      "id": "FT-6-1",
+      "sku": "FT-6-1",
+      "name": "سماعة سقف XPlod مقاس 6.5 بوصة | صوت Hi-Fi للمنازل والمحلات والكافيهات",
+      "category": "headphones",
+      "price": 500,
+      "oldPrice": 550,
+      "badge": "جديد",
+      "rating": 5.4,
+      "desc": "إذا كنت تبحث عن سماعة سقف عالية الجودة تجمع بين الأداء القوي والتصميم الأنيق، فإن سماعات كريتف XPlod FT-6-1 تعد الاختيار المثالي. تأتي بمقاس 6.5 بوصة مع معالج صوت Hi-Fi Midrange يقدم صوتًا نقيًا موزعًا بالتساوي داخل المكان.\nتعمل السماعة بقدرة 150 وات (Peak) وبمقاومة 8 أوم ، مما يجعلها مناسبة لأنظمة الصوت في المنازل، المكاتب، المحلات، الكافيهات، العيادات والمراكز التعليمية .\nتتميز بتصميم أنيق باللون الأبيض مع مشابك تثبيت معدنية قوية تسهل تركيبها داخل السقف بدون التأثير على ديكور المكان، مما يجعلها واحدة من أفضل سماعات السقف المخفية للمشاريع الاحترافية.",
+      "features": [
+        "🎧 المميزات الرئيسية",
+        "🔊 صوت Hi-Fi نقي وواضح مناسب للموسيقى والإعلانات الصوتية.",
+        "🎚️ معالجة Midrange احترافية لتوزيع صوت متوازن في الغرفة.",
+        "⚙️ متوافقة مع أغلب أنظمة الصوت للمنازل والمحلات .",
+        "🧱 تصميم أنيق يتناسب مع الأسقف الجبسية والسقف المعلق .",
+        "🔩 تثبيت قوي باستخدام مشابك معدنية عملية."
+      ],
+      "image": "/store-images/01c8568ad1f3.png",
+      "images": [
+        "/store-images/01c8568ad1f3.png",
+        "/store-images/8e9c9690a756.png"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T23:21:48.276481+00:00",
+      "ownerRating": 5.4
+    },
+    {
+      "id": "NT-TUZGRI",
+      "sku": "NT-TUZGRI",
+      "name": "Amplifier Android 11",
+      "category": "cat-b4vxa",
+      "price": 10250,
+      "oldPrice": 11500,
+      "badge": "مميز",
+      "rating": 5.5,
+      "desc": "استمتع بتجربة صوتية متطورة مع أمبليفاير أندرويد الذكي، المصمم لتوفير تحكم متكامل في نظام الصوت، مع إمكانية تشغيل الموسيقى من الإنترنت أو الهاتف أو الفلاشة",
+      "features": [
+        "7inch Android Background Music Host Specifications",
+        "Power Supply: AC110-250V",
+        "Load: 8Ω",
+        "RMS Output Power: 8x30W",
+        "Audio S/N Ratio: ≥98dB",
+        "Audio Zone: 2 zone for audio",
+        "Zone Volume Control: 2 zones",
+        "Wi-Fi: 2.4G up to 20 meters",
+        "Infrared Remote Control Distance: up to 10 meters",
+        "Bluetooth Distance: Up to 10 meters",
+        "Bluetooth : 5.0",
+        "RAM: 2GB",
+        "ROM:16GB",
+        "Display: 7 inch IPS Display",
+        "Resolution: 1024*600",
+        "Audio Input: 1 group",
+        "Audio Output: 1 group",
+        "Wire Box Size: 181*114*70mm",
+        "Dimension: 186.5*122*48.8mm",
+        "Tuya / Zigbee / مدمج",
+        "البند                                     المواصفات",
+        "نوع الجهاز                      Android Wall Amplifier",
+        "الشاشة                          Inch 7 IPS Touch Screen",
+        "دقة الشاشة                                1024 × 600",
+        "خرج الصوت                                   8 × 30W RMS",
+        "عدد القنوات                                  8 Channels",
+        "المناطق الصوتية                          2 Zones",
+        "مقاومة السماعات.                           8Ω",
+        "البلوتوث.                                Bluetooth 5.0",
+        "2.4GHz                                           Wi-Fi",
+        "الذاكرة                                       RAM 2GB",
+        "التخزين                                     ROM 16GB",
+        "نسبة الإشارة للضوضاء           ≥98dB",
+        "الكهرباء                                 AC 110–250V",
+        "التحكم                 Touch Screen + Remote Control",
+        "USB Flash Drive.",
+        "Micro SD / TF Card.",
+        "Bluetooth Audio.",
+        "Wi-Fi Internet.",
+        "FM Radio.",
+        "AUX Audio Input.",
+        "Spotify.",
+        "SoundCloud.",
+        "YouTube.",
+        "Google Chrome.",
+        "Remote Control"
+      ],
+      "image": "/store-images/d96401f4b159.jpeg",
+      "images": [
+        "/store-images/d96401f4b159.jpeg",
+        "/store-images/69ea9b76560e.png"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T22:50:07.433673+00:00",
+      "ownerRating": 5.5
+    },
+    {
+      "id": "NT-TUHOBT",
+      "sku": "1601",
+      "name": "سماعة  Sony spot 6wصوت نقي وتصميم مخفي",
+      "category": "headphones",
+      "price": 375,
+      "oldPrice": 435,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "Spk SONY\n• PUBLIC ADDRESS SYSTEMS\n10cm spot \n•-1601\n• RATED POWER: 6W \n•IMPEDANCE: 8 OHM",
+      "features": [
+        "سماعة سبوت سقف 6 وات ، مناسبة للممرات والجبس بورد والغرف الصغيرة، بتصميم أنيق وحجم صغير مع صوت واضح ونقي"
+      ],
+      "image": "/store-images/bfa796f1d154.jpeg",
+      "images": [
+        "/store-images/bfa796f1d154.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T22:36:17.412318+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "NT-TTYCEJ",
+      "sku": "NT-TTYCEJ",
+      "name": "Amplifier music 100w",
+      "category": "cat-b4vxa",
+      "price": 1600,
+      "oldPrice": 1800,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "استمتع بتجربة صوتية متطورة مع أمبليفاير دفن حائط ، المصمم لتوفير تحكم متكامل في نظام الصوت، مع إمكانية تشغيل الموسيقى أو الهاتف أو الفلاشه او كارت ممري \nويمكنك توصيله بشاشة التلفزيون",
+      "features": [],
+      "image": "/store-images/406b1bc68473.jpeg",
+      "images": [
+        "/store-images/406b1bc68473.jpeg",
+        "/store-images/6cde165224c2.jpeg",
+        "/store-images/17d6971aaf93.jpeg",
+        "/store-images/e906fda4df88.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T22:21:15.411264+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "KH-930",
+      "sku": "KH-930",
+      "name": "Amplifier Inter Sound Android10  100W اسمارت اسود",
+      "category": "cat-b4vxa",
+      "price": 7999,
+      "oldPrice": null,
+      "badge": "جديد",
+      "rating": 5.5,
+      "desc": "أمبليفاير حائطي ذكي أندرويد بشاشة كاملة\n(10) ‏inter_Android#  أمبلفير \n🖥️ شاشة تاتش 4بوصة 4K\n* أندرويد. Wi-Fi \n*قدرة 100 وات\n* به USB- SD- -Bluetooth - FM - Aux\n* بيدعم جميع اللغات منها اللغة العربية ✍️✍️\n* بيدعم Subwoofer",
+      "features": [
+        "Smart Android Wall-Mounted Amplifier with Full-Screen",
+        "Display (10) Android Amplifier",
+        "🖥️ 4-inch 4K Touchscreen",
+        "* Android OS, Wi-Fi",
+        "* 100W Power Output",
+        "* 2GB RAM",
+        "* 16GB Internal Storage",
+        "* Features: USB, SD, Bluetooth, FM, and AUX",
+        "* Supports multiple languages, including Arabic ✍️✍️",
+        "* Supports Subwoofer connection"
+      ],
+      "image": "/store-images/143f266cd0ea.jpeg",
+      "images": [
+        "/store-images/143f266cd0ea.jpeg",
+        "/store-images/e5c5c00cdb78.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T22:01:28.436633+00:00",
+      "ownerRating": 5.5
+    },
+    {
+      "id": "NT-TS9T3D",
+      "sku": "NT-TS9T3D",
+      "name": "Amplifier music PASSO 100w",
+      "category": "cat-b4vxa",
+      "price": 1750,
+      "oldPrice": 1800,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "أمبليفاير PASSO 100 وات يوفر قوة أعلى وأداء أكثر ثباتًا لتشغيل عدد أكبر من سماعات السقف، مع شاشة رقمية واضحة وأزرار تحكم عملية تناسب الاستخدام اليومي في المنازل والمكاتب والمحلات.",
+      "features": [],
+      "image": "/store-images/a2c7c45ea9c3.jpeg",
+      "images": [
+        "/store-images/a2c7c45ea9c3.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T21:34:11.167583+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "M-1500w",
+      "sku": "M-1500w",
+      "name": "Amplifer M-1500w         120w Inter-Sound Smart Wall",
+      "category": "cat-b4vxa",
+      "price": 2750,
+      "oldPrice": 3000,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "Output Power: 120W Total (4 × 30W)\nImpedance: 4–16 Ohm\nPower Supply: AC 220V\n Signal-to-Noise Ratio (S/N R): 80dB\n Distortion: ≤ 1%\n Sensitivity: 80dB ± 2dB\n Frequency Response: 30Hz",
+      "features": [
+        "أداء صوتي قوي ومتوازن: قدرة إجمالية 120 وات موزعة على 4 قنوات مستقلة (30W × 4) لتغطية صوتية نقية وواضحة في جميع أرجاء المكان.",
+        "تصميم زجاجي عصري: واجهة أنيقة مقاومة للخدش تتناغم مع الديكورات الحديثة للمنازل، الفلل، المكاتب، والمحلات التجارية.",
+        "تحكم سلس ومتعدد: مزودة ببكرة دوارة احترافية وأزرار لمس (Touch) سريعة الاستجابة لضبط الصوت والتنقل بين المقاطع، بالإضافة إلى ريموت كنترول للتحكم عن بُعد.",
+        "خيارات اتصال شاملة: تدعم التشغيل عبر Bluetooth، وراديو FM، ومنفذ USB، وبطاقة الذاكرة SD، ومدخل AUX، مع دعم ميزة جرس الباب (Doorbell) والتكامل مع المساعد الصوتي Alexa."
+      ],
+      "image": "/store-images/889cd06fca5a.jpeg",
+      "images": [
+        "/store-images/889cd06fca5a.jpeg",
+        "/store-images/2ece19ed8f2f.jpeg",
+        "/store-images/54bfd865cf4d.jpeg",
+        "/store-images/08f7018a237a.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T20:45:29.239687+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "DG-5",
+      "sku": "DG-5",
+      "name": "Amplifier 120W  with Touch Controls and Control Knob – Inter Sound",
+      "category": "cat-b4vxa",
+      "price": 2500,
+      "oldPrice": 2950,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "AMPLIFIER DG-5\nقدرة 120 وات\noutput Power: 4X30w / 120 watt\nAux - USB - SD - Bluetooth - FM\nDoorbell / out L - out R / Supports Alexa\nwhite - black\ninter-sound",
+      "features": [
+        "الصوت الجداري AMPLIFIER DG-5 من شركة inter-sound (بقدرة 120 وات، 4×30 وات)، يعمل الجهاز كنظام صوتي جداري متكامل يُدار محلياً من الواجهة الأمامية ومن خلال الريموت كنترول",
+        "أداء صوتي قوي ومتوازن: قدرة إجمالية 120 وات موزعة على 4 قنوات مستقلة (30W × 4) لتغطية صوتية نقية وواضحة في جميع أرجاء المكان.",
+        "تصميم زجاجي عصري: واجهة أنيقة مقاومة للخدش تتناغم مع الديكورات الحديثة للمنازل، الفلل، المكاتب، والمحلات التجارية.",
+        "تحكم سلس ومتعدد: مزودة ببكرة دوارة احترافية وأزرار لمس (Touch) سريعة الاستجابة لضبط الصوت والتنقل بين المقاطع، بالإضافة إلى ريموت كنترول للتحكم عن بُعد.",
+        "خيارات اتصال شاملة: تدعم التشغيل عبر Bluetooth، وراديو FM، ومنفذ USB، وبطاقة الذاكرة SD، ومدخل AUX، مع دعم ميزة جرس الباب (Doorbell) والتكامل مع المساعد الصوتي Alexa."
+      ],
+      "image": "/store-images/26173f347c31.jpeg",
+      "images": [
+        "/store-images/26173f347c31.jpeg",
+        "/store-images/b8265693c910.jpeg",
+        "/store-images/ffab0010e013.jpeg",
+        "/store-images/a455ae953b57.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T20:28:10.921827+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "29064",
+      "sku": "29064",
+      "name": "Amplifier 100w BOSE Android smart",
+      "category": "cat-b4vxa",
+      "price": 6999,
+      "oldPrice": 7500,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "المواصفة التفاصيل\nBrand BOSE\nModel 29064\nAmplifier Power 100W\nOutput Channels 4 Channels\nPower Output 4 × 25W\nDisplay Touch Screen\nOperating System Android\nPower Supply AC 220V\nImpedance 4–16Ω\nFrequency Response 30Hz–20kHz\nSignal to Noise Ratio 80dB\nDistortion Less than 1%",
+      "features": [
+        "مواصفات التشغيل والاتصال (Features & Connectivity)",
+        "Android System: نظام أندرويد لتشغيل التطبيقات الترفيهية والموسيقية.",
+        "Wi-Fi: اتصال بالإنترنت للاستمتاع بالمحتوى أونلاين.",
+        "Bluetooth: تشغيل الموسيقى لاسلكياً من الهاتف.",
+        "USB Flash: دعم تشغيل الملفات الصوتية من الفلاشة.",
+        "Memory Card: مدخل كارت ميموري لتشغيل الملفات الصوتية.",
+        "FM Radio: استقبال محطات الراديو.",
+        "AUX Input: توصيل مصادر الصوت الخارجية.",
+        "Remote Control: ريموت كنترول للتحكم عن بُعد.",
+        "Touch Screen: شاشة لمس ملونة للتحكم في وظائف الجهاز.",
+        "التطبيقات المدعومة",
+        "Spotify YouTube",
+        "SoundCloud Wi-Fi",
+        "يتيح الاتصال بالإنترنت إمكانية الاستمتاع بالموسيقى والفيديوهات من خلال التطبيقات المدعومة، وفقاً لإصدار النظام وتوافق التطبيقات."
+      ],
+      "image": "/store-images/0b3c27a0fb62.jpeg",
+      "images": [
+        "/store-images/0b3c27a0fb62.jpeg",
+        "/store-images/d6d35a684ee4.jpeg",
+        "/store-images/833efa522b5c.jpeg",
+        "/store-images/806dd32d3f22.jpeg"
+      ],
+      "credit": "New tech",
+      "createdAt": "2026-11-23T18:04:35.155397+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "KH -930",
+      "sku": "KH -930",
+      "name": "Amplifier Inter Sound Android10  100W اسمارت ابيض",
+      "category": "cat-b4vxa",
+      "price": 7500,
+      "oldPrice": null,
+      "badge": "",
+      "rating": 5.5,
+      "desc": "أمبليفاير حائطي ذكي أندرويد بشاشة كاملة\n(10) ‏inter_Android#  أمبلفير \n🖥️ شاشة تاتش 4بوصة 4K\n* أندرويد. Wi-Fi \n*قدرة 100 وات\n* به USB- SD- -Bluetooth - FM - Aux\n* بيدعم جميع اللغات منها اللغة العربية ✍️✍️\n* بيدعم Subwoofer",
+      "features": [
+        "Smart Android Wall-Mounted Amplifier with Full-Screen",
+        "Display (10) Android Amplifier",
+        "🖥️ 4-inch 4K Touchscreen",
+        "* Android OS, Wi-Fi",
+        "* 100W Power Output",
+        "* 2GB RAM",
+        "* 16GB Internal Storage",
+        "* Features: USB, SD, Bluetooth, FM, and AUX",
+        "* Supports multiple languages, including Arabic ✍️✍️",
+        "* Supports Subwoofer connection"
+      ],
+      "image": "/store-images/d5d9129d0303.jpeg",
+      "images": [
+        "/store-images/d5d9129d0303.jpeg",
+        "/store-images/539a8ca68476.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T16:40:03.47379+00:00",
+      "ownerRating": 5.5
+    },
+    {
+      "id": "Sx-1602",
+      "sku": "Sx-1602",
+      "name": "سماعة سوني اسبوت فريم Sx-1602",
+      "category": "headphones",
+      "price": 365,
+      "oldPrice": null,
+      "badge": "",
+      "rating": 4.5,
+      "desc": "Circular 10 cm recessed ceiling \nspeaker (spot-style)\n Power: 6 watts\n Impedance: 8 ohms \nInner diameter: 7 cm \nOuter diameter: 10 cm",
+      "features": [
+        "سماعة سقف دائرية غاطسة (بتصميم سبوت لايت) - مقاس 10 سم",
+        "سماعة سقف مدمجة بتصميم دائري أنيق يشبه وحدات الإضاءة الغاطسة (السبوت)، مثالية للتركيب في الأسقف المعلقة (الجبس بورد)",
+        "لتوفير توزيع صوتي نقي ومظهر عصري غير بارز في المنازل، المكاتب، المحلات التجارية، والعيادات"
+      ],
+      "image": "/store-images/447709a7bf47.jpeg",
+      "images": [
+        "/store-images/447709a7bf47.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T13:21:14.425092+00:00",
+      "ownerRating": 4.5
+    },
+    {
+      "id": "NT-DG-7-1",
+      "sku": "NT-DG-7-1",
+      "name": "6 سماعات سقف sony kh-10 + Amplifier DG-7",
+      "category": "cat-fpuv1",
+      "price": 3150,
+      "oldPrice": 3550,
+      "badge": "",
+      "rating": 5.3,
+      "desc": "🔊 عرض خاص من شركة نيوتك للأنظمة الصوتية 🔊\n\n🎵 6 سماعات sony Frame\n▪️ قدرة السماعة: 6 وات\n▪️ مقاومة: 8 أوم\n▪️ مقاس: 15 سم\n\n🎛️ Amplifier DG7\n✔️ يشغل حتى 6 سماعات\n✔️ USB Flash\n✔️ Bluetooth\n✔️ Radio\n✔️ Memory Card\n✔️ AUX\n✔️ إمكانية التوصيل بالتلفزيون عن طريق AUX\n✔️ Remote Control\n\n📦 الكمية محدودة — احجز عرضك قبل انتهاء المدة.\n\nشركة نيوتك للأنظمة الصوتية الحديثة",
+      "features": [],
+      "image": "/store-images/d87248bdf7fd.png",
+      "images": [
+        "/store-images/d87248bdf7fd.png"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-23T04:23:45.199001+00:00",
+      "ownerRating": 5.3
+    },
+    {
+      "id": "KH-830 PRO",
+      "sku": "KH-830 PRO",
+      "name": "Amplifier HK-830 Windows Pro 120W",
+      "category": "cat-b4vxa",
+      "price": 4999,
+      "oldPrice": 5500,
+      "badge": "جديد",
+      "rating": 5.5,
+      "desc": "🎛️ Amplifier Windows Pro 120W\n\nيدعم:\n\n* USB فلاشة\n* Bluetooth(١)-(٢) بلوتوث\n* FM راديو\n* Memory Card كارت ميموري\n* إمكانية فصل وتشغيل مصدرين بلوتوث\n* نظام 2 Zone للتحكم في منطقتين منفصلتين\n* إمكانية التحكم في كل منطقة بشكل مستقل\nNEW TECH | نيو تيك للأنظمة الصوتية الحديثة",
+      "features": [],
+      "image": "/store-images/2c90f5171741.jpeg",
+      "images": [
+        "/store-images/2c90f5171741.jpeg",
+        "/store-images/37ea32aa5bb9.jpeg",
+        "/store-images/c4a4b7a1eef9.jpeg",
+        "/store-images/340c917b61b4.jpeg"
+      ],
+      "credit": "New tech",
+      "createdAt": "2026-11-22T22:16:03.039573+00:00",
+      "ownerRating": 5.5
+    },
+    {
+      "id": "Sx-1601",
+      "sku": "Sx-1601",
+      "name": "سماعة  sx-1601   Sony spot 10wصوت نقي وتصميم مخفي",
+      "category": "headphones",
+      "price": 450,
+      "oldPrice": 475,
+      "badge": "",
+      "rating": 5.5,
+      "desc": "• Spk SONY\n• PUBLIC ADDRESS SYSTEMS\n10cm spot \n• XS-1601\n• MAX INPUT POWER: 10W\n• RATED POWER: 6W \n•IMPEDANCE: 8 OHM",
+      "features": [
+        "سماعة سبوت سقف 10 وات باللون الأسود, ابيض ، مناسبة للممرات والجبس بورد والغرف الصغيرة، بتصميم أنيق وحجم صغير مع صوت واضح ونقي"
+      ],
+      "image": "/store-images/5f5f0ca210a1.jpeg",
+      "images": [
+        "/store-images/5f5f0ca210a1.jpeg",
+        "/store-images/b64840869648.jpeg",
+        "/store-images/b0796e539140.jpeg"
+      ],
+      "credit": "New tech",
+      "createdAt": "2026-11-22T20:45:41.193416+00:00",
+      "ownerRating": 5.5
+    },
+    {
+      "id": "NT-S6BWMS",
+      "sku": "KH-10",
+      "name": "Sony KH-10 6w 8 Ohm Ceiling Speaker with Transformer",
+      "category": "headphones",
+      "price": 375,
+      "oldPrice": 380,
+      "badge": "",
+      "rating": 5.3,
+      "desc": "Sony ceiling speaker \nInner diameter: 15 cm \nOuter diameter: 17 cm \nPower rating: 6W \nActual power: 10W \nImpedance: 70-100v \n Homes and residential apartments\n Offices and companies\nHospitals and medical centers\n Hotels and guesthouses\n Retail shops and showrooms\nاستمتع بصوت نقي وتوزيع صوتي متوازن مع سماعة سقف سوني SONY ذات الإطار الخارجي الأنيق، المصممة لتوفير تجربة صوتية مميزة مع شكل جمالي يتناسب مع مختلف الديكورات.",
+      "features": [
+        "سماعة Sony KH-10 10w 8 Ohm Ceiling Speaker with Transformer سماعة سقف 10w 8 Ohm من Sony، مرفقة بترانسفورمر خط مطابق، متصممة تتركب مدمجة في بلاطة سقف وتدي صوت خلفية متساوي في الأوضة من غير ما تاخد أي مساحة أرضية أو حيطة. وده بيخليها اختيار قياسي للمحلات والمكاتب والمطاعم والبيوت اللي عايزة موسيقى أو إعلانات من غير صناديق سماعات ظاهرة."
+      ],
+      "image": "/store-images/1c5141936519.jpeg",
+      "images": [
+        "/store-images/1c5141936519.jpeg",
+        "/store-images/da38ddc64cd6.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-22T18:32:11.869932+00:00",
+      "ownerRating": 5.3
+    },
+    {
+      "id": "ST-AM-02",
+      "sku": "KH-1010",
+      "name": "Inter-Sound Amplifier 100W Bluetooth أمبليفاير حائطي 100 وات",
+      "category": "cat-b4vxa",
+      "price": 1850,
+      "oldPrice": null,
+      "badge": "أكثر مبيعاً",
+      "rating": 5.5,
+      "desc": "– الماركة: إنتر ساوند INTER-SOUND.\n– الموديل: KH-1010.\n– القدرة المعلنة: 100 وات.\n– يشغل حتى 6 سماعات بقدرة 10 وات للسماعة.\n– يركب على علبة كهرباء 7×7.\n– شاشة ديجيتال بتصميم عصري.\n– أزرار تحكم تاتش باللمس.\n– بلوتوث Bluetooth للاتصال بالموبايل.\n– مدخل USB لتشغيل الملفات الصوتية.\n– مدخل AUX لتوصيل أجهزة الصوت.\n– راديو FM مدمج.\n– ريموت كنترول للتحكم عن بُعد.",
+      "features": [
+        "Amplifier output 100w",
+        "4x25w",
+        "Bluetooth - Radio - USB flash drive - Memory card - Aux"
+      ],
+      "image": "/store-images/93a712a1d914.jpeg",
+      "images": [
+        "/store-images/93a712a1d914.jpeg",
+        "/store-images/2c38dd9135d4.jpeg"
+      ],
+      "credit": "New tech",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 5.5
+    },
+    {
+      "id": "ST-AM-03",
+      "sku": "KH-1010-29",
+      "name": "Inter-Sound Amplifier 100W Bluetooth أمبليفاير حائطي 100 وات",
+      "category": "cat-b4vxa",
+      "price": 1850,
+      "oldPrice": 1950,
+      "badge": "أكثر مبيعاً",
+      "rating": 5.5,
+      "desc": "أمبليفاير حائطي 100 وات (25Wx4 output)\nبتصميم أنيق وشاشة رقمية،\nيدعم Bluetooth, radio, USB, memory card, and doorbell function  \nمناسب لتشغيل سماعات السقف والحوائط في المنازل والعيادات والكافيهات والمحلات التجارية بجودة صوت مستقرة ونقية",
+      "features": [
+        "Amplifier output 100w",
+        "4x25w",
+        "Bluetooth - Radio - USB flash drive - Memory card - Aux"
+      ],
+      "image": "/store-images/becd4db9232a.jpeg",
+      "images": [
+        "/store-images/becd4db9232a.jpeg",
+        "/store-images/583bb9a9aa30.jpeg"
+      ],
+      "credit": "New tech",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 5.5
+    },
+    {
+      "id": "ST-HP-01",
+      "sku": "KH-11",
+      "name": "معدن Inter Sound KH-11  6W 70-120V Ceiling Speaker",
+      "category": "headphones",
+      "price": 600,
+      "oldPrice": 630,
+      "badge": "",
+      "rating": 5.4,
+      "desc": "المواصفات والمميزات:\nالقدرة الصوتية: 6 وات.\nالخامة: جسم معدني.\nنظام التشغيل: 70V / 100V.\nالقطر الخارجي: 20 سم.\nقطر فتحة التركيب الداخلية: 17 سم.\nتصميم دائري أنيق يناسب مختلف الديكورات.\nمزودة بمحول صوتي (Transformer) للعمل مع أنظمة الصوت المركزية.\nنظام تثبيت جانبي بالسوست لسهولة التركيب في الأسقف.\nمناسبة للتشغيل المستمر داخل الأماكن التجارية والإدارية.",
+      "features": [
+        "سماعه Inter sound KH-11",
+        "6 watt",
+        "20cm",
+        "مميزات : -v100-70v",
+        "إمكانية توصيل عدد كبير من السماعات على نفس خط الصوت.",
+        "مناسبة للمساحات الكبيرة وتوزيع الصوت في عدة أماكن.",
+        "مناسبة لتمديدات الكابلات الطويلة.",
+        "مثالية لأنظمة النداء الداخلي والموسيقى الخلفية."
+      ],
+      "image": "/store-images/501996514505.jpeg",
+      "images": [
+        "/store-images/501996514505.jpeg",
+        "/store-images/e8baeb1b1d97.jpeg"
+      ],
+      "credit": "HOerwin56",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 5.4
+    },
+    {
+      "id": "ST-HP-02",
+      "sku": "model CA-08",
+      "name": "سماعه سقف inter sound 24 cm معدن volt",
+      "category": "headphones",
+      "price": 650,
+      "oldPrice": 850,
+      "badge": "",
+      "rating": 4.4,
+      "desc": "سماعه سقف inter sound 24 cm معدن\nRated power : 10 w 8 ohm\nLine voltage: 70-100 v\nsize hole 22 cm\nBrand\nانتر ساوند – INTER SOUND\nالقدرة الصوتية: 10 وات.\nالخامة: جسم معدني.\nنظام التشغيل: 70V / 100V.\nالقطر الخارجي: 24 سم.\nقطر فتحة التركيب الداخلية: 22 سم.\nتصميم دائري أنيق يناسب مختلف الديكورات.\nمزودة بمحول صوتي (Transformer) للعمل مع أنظمة الصوت المركزية.\nنظام تثبيت جانبي بالسوست لسهولة التركيب في الأسقف.\nمناسبة للتشغيل المستمر داخل الأماكن التجارية والإدارية.",
+      "features": [
+        "تتميز سماعة السقف Inter Sound المعدنية بتصميم عملي وجودة تصنيع مناسبة لأنظمة الصوت المركزي، مع إمكانية استخدامها  في الأماكن التي تحتاج إلى توزيع صوت واضح ومنتظم."
+      ],
+      "image": "/store-images/4e5030168da1.jpeg",
+      "images": [
+        "/store-images/4e5030168da1.jpeg",
+        "/store-images/3592eecb99c9.jpeg",
+        "/store-images/01424451e5f1.jpeg"
+      ],
+      "credit": "New tech",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 4.4
+    },
+    {
+      "id": "ST-HP-03",
+      "sku": "sx-1666",
+      "name": "سماعه -SONY Frameless 6W  Ceiling Speaker Ohm",
+      "category": "headphones",
+      "price": 425,
+      "oldPrice": 450,
+      "badge": "",
+      "rating": 5.3,
+      "desc": "المواصفات والمميزات:\nBrand: SONY\nType: Frameless Ceiling Speaker\nPower: 6W\nSize: 20 CM\nDesign: Frameless – بدون إطار خارجي\nتصميم أنيق يندمج مع ديكور السقف.\nتوزيع صوتي متوازن داخل المكان.\nوضوح جيد للصوت والكلام والموسيقى الخلفية.\nشبكة أمامية بتصميم ناعم وأنيق.\nسهلة التركيب داخل الأسقف الجبسية والمعلقة.\nمناسبة للاستخدام اليومي في الأماكن المغلقة",
+      "features": [
+        "تتميز سماعة السقف SONY Frameless بتصميم عصري بدون إطار خارجي، يمنح السقف مظهراً أنيقاً ومتناسقاً مع الديكورات الحديثة، مع أداء صوتي مناسب لتوزيع الموسيقى والإعلانات الصوتية داخل مختلف الأماكن."
+      ],
+      "image": "/store-images/8a46e636bcbb.jpeg",
+      "images": [
+        "/store-images/8a46e636bcbb.jpeg",
+        "/store-images/df63d6d9dd28.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 5.3
+    },
+    {
+      "id": "ST-AC-02",
+      "sku": "Kh-9",
+      "name": "Inter Sound KH-9 6W 100V Ceiling Speaker",
+      "category": "headphones",
+      "price": 365,
+      "oldPrice": 385,
+      "badge": "",
+      "rating": 4.4,
+      "desc": "المواصفات الأساسية\n\nالقدرة: 6W\nالمقاومة: 100V line\nالبراند: Inter Sound\nتصميم تركيب سقف مدمج\n\nالاستخدامات\n\nموسيقى خلفية في محلات ومطاعم ومكاتب\nأنظمة نداء عام وإعلانات\nصوت منزلي شامل للأوضة بشكل غير ظاهر\n\nالمواصفات الفنية\n\nتقنين القدرة: 6W\nالمقاومة: 100V line\nالتركيب: سقف مدمج\nدايمًا تأكد إن الحمل الإجمالي لكل سماعات السقف الموصلة في حدود خرج الأمبليفاير المقنن، لأن تجاوز التقنين ده من أشهر أسباب تلف أمبليفاير سليم.\n\nمحتاج منتجات نظام صوت تانية؟ تصفح باقي سماعات \nعندنا في New Tech.",
+      "features": [
+        "الموديل: Inter sound  KH-9",
+        "* القدرة: 3 – 6 وات",
+        "* المقاومة: 8 أوم",
+        "* جهد التشغيل: 100V Line",
+        "* مقاس فتحة التثبيت: 175 مم",
+        "* تصميم دائري بإطار أبيض أنيق.",
+        "* مزودة بنظام تثبيت جانبي بالسوست لسهولة التركيب"
+      ],
+      "image": "/store-images/816e0ecbb9b0.jpeg",
+      "images": [
+        "/store-images/816e0ecbb9b0.jpeg",
+        "/store-images/00d4713bf493.jpeg"
+      ],
+      "credit": "Inter sound",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 4.4
+    },
+    {
+      "id": "ST-HP-05",
+      "sku": "Kh-9-34",
+      "name": "Inter Sound KH-9 6W 8ohm  Ceiling Speake",
+      "category": "headphones",
+      "price": 350,
+      "oldPrice": 375,
+      "badge": "",
+      "rating": 5.3,
+      "desc": "الموديل: Inter sound  KH-9\n* القدرة: 3 – 6 وات\n* المقاومة: 8 أوم\n* جهد التشغيل: 8ohm Line\n* مقاس فتحة التثبيت: 175 مم\n* تصميم دائري بإطار أبيض أنيق.\n* مزودة بنظام تثبيت جانبي بالسوست لسهولة التركيب",
+      "features": [
+        "Inter Sound KH-9 Ceiling Speaker – إزاي شغالة",
+        "أول ما توصل بأمبليفاير وتتركب من خلال فتحة سقف، مخروط السماعة بيطلق الصوت لتحت في الأوضة، وبينشر الصوت متساوي في المساحة تحتها بفضل زاوية الانتشار الواسعة بتاعتها. وبما إن السماعة مقننة 100V line، مطابقتها الصح مع مقاومة خرج الأمبليفاير والقنوات المتاحة هو اللي بيحدد كام سماعة تقدر تشتغل من أمبليفاير واحد من غير ما تحمله زيادة."
+      ],
+      "image": "/store-images/51a8d9887002.jpeg",
+      "images": [
+        "/store-images/51a8d9887002.jpeg",
+        "/store-images/a19f32586943.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 5.3
+    },
+    {
+      "id": "ST-HP-06",
+      "sku": "SS 55w",
+      "name": "سماعة JBL SS-55w Ceiling Speaker سماعة سقف line voltage",
+      "category": "headphones",
+      "price": 515,
+      "oldPrice": 565,
+      "badge": "",
+      "rating": 5.4,
+      "desc": "سماعة Ceiling Speake  JBL SS-55w\nقطر 17 سم داخلي \n19٫5 سم خارجي \nبقدرة : 6w-10w \n70v-100v\nMRS:300w \nمقاومة :8 ohm",
+      "features": [
+        "سماعة JBL SS-55w 300W Ceiling Speaker سماعة سقف 300W line voltage من JBL، متصممة تتركب مدمجة في بلاطة سقف وتدي صوت خلفية متساوي في الأوضة من غير ما تاخد أي مساحة أرضية أو حيطة. وده بيخليها اختيار قياسي للمحلات والمكاتب والمطاعم والبيوت اللي عايزة موسيقى أو إعلانات من غير صناديق سماعات ظاهرة."
+      ],
+      "image": "/store-images/07de591388c2.jpeg",
+      "images": [
+        "/store-images/07de591388c2.jpeg",
+        "/store-images/2ab6f3d04b35.jpeg",
+        "/store-images/1a190f8fbb31.jpeg",
+        "/store-images/aafb79bb5376.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 5.4
+    },
+    {
+      "id": "ST-HP-07",
+      "sku": "ss 50w",
+      "name": "سماعة JBL SS-50w Ceiling Speaker",
+      "category": "headphones",
+      "price": 485,
+      "oldPrice": 550,
+      "badge": "أكثر مبيعاً",
+      "rating": 4.4,
+      "desc": "سماعة سقف Ceiling Speake  JBL SS-50w\nقطر 17 سم داخلي \n19٫5 سم خارجي \nبقدرة : \nin pot:10w\nOut pot:20w\nMRS:300w \nمقاومة :8 ohm",
+      "features": [
+        "سماعة JBL SS-50w 20w",
+        "، متصممة تتركب مدمجة في بلاطة سقف وتدي صوت خلفية متساوي في الأوضة من غير ما تاخد أي مساحة أرضية أو حيطة. وده بيخليها اختيار قياسي للمحلات والمكاتب والمطاعم والبيوت اللي عايزة موسيقى أو إعلانات من غير صناديق سماعات ظاهرة."
+      ],
+      "image": "/store-images/c28817c92ed4.jpeg",
+      "images": [
+        "/store-images/c28817c92ed4.jpeg",
+        "/store-images/885eb30fb9bc.jpeg",
+        "/store-images/9b0088de016e.jpeg"
+      ],
+      "credit": "New Tech",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 4.4
+    },
+    {
+      "id": "ST-AC-01",
+      "sku": "Sony KH-10",
+      "name": "سماعة سقف SONY kh-10",
+      "category": "headphones",
+      "price": 350,
+      "oldPrice": 375,
+      "badge": "أكثر مبيعاً",
+      "rating": 5.4,
+      "desc": "Sony ceiling speaker \nInner diameter: 15 cm \nOuter diameter: 17 cm \nPower rating: 6W \nActual power: 10W \nImpedance: 8 ohms\n Homes and residential apartments\n Offices and companies\nHospitals and medical centers\n Hotels and guesthouses\n Retail shops and showrooms\nاستمتع بصوت نقي وتوزيع صوتي متوازن مع سماعة سقف سوني SONY ذات الإطار الخارجي الأنيق، المصممة لتوفير تجربة صوتية مميزة مع شكل جمالي يتناسب مع مختلف الديكورات.",
+      "features": [
+        "مميزات السماعة:",
+        "تصميم بإطار خارجي أنيق.",
+        "مظهر متناسق مع ديكورات الأسقف.",
+        "توزيع صوتي مناسب للمساحات الداخلية.",
+        "مثالية لأنظمة الساوند سيستم والموسيقى الخلفية.",
+        "SONY – اختيار عملي يجمع بين الأناقة وجودة الصوت."
+      ],
+      "image": "/store-images/fdc3dbe8fd7c.jpeg",
+      "images": [
+        "/store-images/fdc3dbe8fd7c.jpeg",
+        "/store-images/632768095d38.jpeg"
+      ],
+      "credit": "Taken",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 5.4
+    },
+    {
+      "id": "ST-HP-04",
+      "sku": "Sx-1666",
+      "name": "سماعه -SONY Frameless 6W  Ceiling Speaker volt",
+      "category": "headphones",
+      "price": 450,
+      "oldPrice": 485,
+      "badge": "",
+      "rating": 5.4,
+      "desc": "المواصفات والمميزات:\nBrand: SONY\nType: Frameless Ceiling Speaker\nPower: 6W\n70v-100v\nSize: 20 CM\nDesign: Frameless – بدون إطار خارجي\nتصميم أنيق يندمج مع ديكور السقف.\nتوزيع صوتي متوازن داخل المكان.\nوضوح جيد للصوت والكلام والموسيقى الخلفية.\nشبكة أمامية بتصميم ناعم وأنيق.\nسهلة التركيب داخل الأسقف الجبسية والمعلقة.\nمناسبة للاستخدام اليومي في الأماكن المغلقة",
+      "features": [
+        "تتميز سماعة السقف SONY Frameless",
+        "بتصميم عصري بدون إطار خارجي يمنح السقف مظهراً أنيقاً ومتناسقاً مع الديكورات الحديثةمع أداء صوتي مناسب لتوزيع الموسيقى والإعلانات الصوتية داخل مختلف الأماكن."
+      ],
+      "image": "/store-images/3cb2ab970279.jpeg",
+      "images": [
+        "/store-images/3cb2ab970279.jpeg",
+        "/store-images/e87e9658f938.jpeg"
+      ],
+      "credit": "New tech",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 5.4
+    },
+    {
+      "id": "ST-AM-01",
+      "sku": "NT-RSLUQJ",
+      "name": "سماعة سقف Inter Sound 6W– Ceiling Speaker 8 ohm kh-16",
+      "category": "headphones",
+      "price": 350,
+      "oldPrice": 365,
+      "badge": "جديد",
+      "rating": 4.3,
+      "desc": "سماعة سقف Inter Sound KH-9 – قدرة 6 وات\n\nتُعد سماعة السقف Inter Sound 6W من الحلول العملية والاقتصادية لأنظمة الصوت الداخلية، حيث تجمع بين التصميم الأنيق والأداء الجيد، لتوفير توزيع صوتي مناسب لمختلف المساحات.\n\nتتميز بتصميم دائري بإطار أبيض أنيق، مع نظام تثبيت زنبركي (Spring Clips) لسهولة التركيب داخل الأسقف الجبسية والمستعارة، دون التأثير على الديكور العام للمكان.\n\nبفضل تصميمها المدمج، يمكن تركيبها بجوار وحدات الإضاءة للحصول على مظهر متناسق وأنيق، مع توزيع جيد للصوت داخل المكان.\n\nالاستخدامات:\n\n* المنازل والفيلات.\n* المكاتب والشركات.\n* المستشفيات والعيادات.\n* المطاعم والكافيهات.\n* الفنادق والمحلات التجارية.\n* أنظمة الإذاعة الصوتية الداخلية.",
+      "features": [
+        "المواصفات الفنية:",
+        "17 cm داخلي / 20cm خارجي",
+        "* العلامة التجارية: Inter Sound",
+        "* الموديل:KH-16",
+        "* القدرة: 3–6 وات",
+        "* المقاومة: 8 أوم",
+        "Inter Sound – اختيار عملي لتأسيس أنظمة الصوت الداخلية بجودة وأداء مناسبين."
+      ],
+      "image": "/store-images/b363d17baf5d.jpeg",
+      "images": [
+        "/store-images/b363d17baf5d.jpeg",
+        "/store-images/b3cf2c973c16.jpeg"
+      ],
+      "credit": "New tech",
+      "createdAt": "2026-11-21T22:48:23.023248+00:00",
+      "ownerRating": 4.3
+    }
+  ],
+  "localOrders": [],
+  "localManagers": [],
+  "hasLocalOwnerAuth": false
+}

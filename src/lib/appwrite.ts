@@ -1,0 +1,160 @@
+import { Account, Client, Databases, ID, Permission, Role, Storage } from 'appwrite';
+import { APPWRITE_COLLECTIONS, usernameToAppwriteAdminEmail } from '../../shared/appwriteSchema';
+
+const env = (import.meta as { env?: Record<string, string | undefined> }).env || {};
+
+export const APPWRITE_CONFIG: {
+  endpoint: string;
+  projectId: string;
+  databaseId: string;
+  mediaBucketId: string;
+} = {
+  endpoint: (env.VITE_APPWRITE_ENDPOINT || 'https://fra.cloud.appwrite.io/v1').trim(),
+  projectId: (env.VITE_APPWRITE_PROJECT_ID || '').trim(),
+  databaseId: (env.VITE_APPWRITE_DATABASE_ID || 'new_tech_db').trim(),
+  mediaBucketId: (env.VITE_APPWRITE_MEDIA_BUCKET_ID || 'store_media').trim(),
+};
+
+export const IS_APPWRITE_CONFIGURED = true;
+
+export const DATA_PROVIDER = 'appwrite' as const;
+
+export { APPWRITE_COLLECTIONS };
+
+export const appwriteClient = new Client().setEndpoint(APPWRITE_CONFIG.endpoint);
+if (APPWRITE_CONFIG.projectId) {
+  appwriteClient.setProject(APPWRITE_CONFIG.projectId);
+}
+
+export const appwriteAccount = new Account(appwriteClient);
+export const appwriteDatabases = new Databases(appwriteClient);
+export const appwriteStorage = new Storage(appwriteClient);
+
+let runtimeHydratePromise: Promise<void> | null = null;
+let runtimeHydrated = false;
+
+export async function hydrateAppwriteRuntimeConfig(): Promise<void> {
+  if (runtimeHydrated && APPWRITE_CONFIG.projectId) return;
+  if (typeof window === 'undefined' || !IS_APPWRITE_CONFIGURED) return;
+  if (runtimeHydratePromise) return runtimeHydratePromise;
+  runtimeHydratePromise = (async () => {
+    try {
+      const resp = await fetch('/api/appwrite/health', { cache: 'no-store' });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        endpoint?: string;
+        projectId?: string;
+        targetDatabaseId?: string;
+        resolvedMediaBucketId?: string;
+        databaseExists?: boolean;
+        databasesFound?: Array<{ id: string }>;
+        bucketsFound?: Array<{ id: string }>;
+      };
+      if (data.endpoint && data.endpoint.trim()) {
+        APPWRITE_CONFIG.endpoint = data.endpoint.trim();
+        appwriteClient.setEndpoint(APPWRITE_CONFIG.endpoint);
+      }
+      if (data.projectId && data.projectId.trim()) {
+        APPWRITE_CONFIG.projectId = data.projectId.trim();
+        appwriteClient.setProject(APPWRITE_CONFIG.projectId);
+      }
+      if (data.targetDatabaseId) {
+        APPWRITE_CONFIG.databaseId = data.targetDatabaseId;
+      } else if (data.databasesFound?.[0]?.id) {
+        APPWRITE_CONFIG.databaseId = data.databasesFound[0].id;
+      }
+      if (data.resolvedMediaBucketId) {
+        APPWRITE_CONFIG.mediaBucketId = data.resolvedMediaBucketId;
+      } else if (data.bucketsFound?.[0]?.id) {
+        APPWRITE_CONFIG.mediaBucketId = data.bucketsFound[0].id;
+      }
+      if (APPWRITE_CONFIG.projectId) {
+        runtimeHydrated = true;
+      }
+    } catch {
+      // Keep build-time / default values when offline or static hosting
+    } finally {
+      runtimeHydratePromise = null;
+    }
+  })();
+  return runtimeHydratePromise;
+}
+
+export { usernameToAppwriteAdminEmail };
+
+export function formatAppwriteErrorForUser(error: unknown, fallback = 'حدث خطأ أثناء الاتصال بخدمة Appwrite'): string {
+  if (!error) return fallback;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? Number((error as { code?: unknown }).code)
+      : 0;
+  const type =
+    typeof error === 'object' && error !== null && 'type' in error
+      ? String((error as { type?: unknown }).type || '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error);
+
+  if (type === 'user_session_already_exists' || /session is active/i.test(msg)) {
+    return 'توجد جلسة تسجيل دخول نشطة حاليًا، يرجى إعادة المحاولة مرة أخرى';
+  }
+  if (type === 'user_invalid_credentials' || (code === 401 && /invalid credentials/i.test(msg))) {
+    return 'البريد الإلكتروني أو اسم المستخدم أو كلمة المرور غير صحيحة';
+  }
+  if (type === 'user_not_found') {
+    return 'لم يتم العثور على حساب إدارة مطابق لهذه البيانات في Appwrite';
+  }
+  if (type === 'user_blocked') {
+    return 'هذا الحساب موقوف حاليًا، يرجى التواصل مع مالك المتجر';
+  }
+  if (code === 401) {
+    return 'تعذّر التحقق من بيانات الدخول في Appwrite (تأكد من البريد الإلكتروني وكلمة المرور)';
+  }
+  if (code === 403 || type === 'user_unauthorized') {
+    return 'ليس لديك صلاحية تنفيذ هذا الإجراء في Appwrite (تحقق من صلاحيات الإدارة)';
+  }
+  if (type === 'project_not_found' || /project.*not found/i.test(msg)) {
+    return 'معرّف مشروع Appwrite غير مضبوط بشكل صحيح';
+  }
+  if (type === 'general_argument_invalid') {
+    return 'بيانات غير صالحة — تأكد من البريد الإلكتروني وأن كلمة المرور 8 أحرف على الأقل';
+  }
+  if (code === 409 || type === 'user_already_exists' || type === 'document_already_exists') {
+    return 'هذا السجل أو الحساب موجود بالفعل';
+  }
+  if (code === 429 || type === 'general_rate_limit_exceeded') {
+    return 'تم إرسال طلبات كثيرة في وقت قصير، يرجى الانتظار قليلاً ثم المحاولة مجددًا';
+  }
+  if (/failed to fetch|networkerror|network request failed/i.test(msg)) {
+    return 'تعذّر الاتصال بخادم Appwrite Cloud، تحقق من اتصال الإنترنت';
+  }
+  return msg || fallback;
+}
+
+export async function uploadFileToAppwriteStorage(
+  file: File,
+  folder = 'products',
+): Promise<{ url: string; fileId: string }> {
+  if (!IS_APPWRITE_CONFIGURED) {
+    throw new Error('لم يتم ضبط إعدادات Appwrite Storage بعد');
+  }
+  await hydrateAppwriteRuntimeConfig();
+  const safePrefix = folder.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 14) || 'media';
+  const fileId = `${safePrefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`.slice(0, 36);
+  const created = await appwriteStorage.createFile({
+    bucketId: APPWRITE_CONFIG.mediaBucketId,
+    fileId: fileId || ID.unique(),
+    file,
+    permissions: [
+      Permission.read(Role.any()),
+      Permission.update(Role.team('admins')),
+      Permission.delete(Role.team('admins')),
+    ],
+  });
+  const viewUrl = appwriteStorage.getFileView({
+    bucketId: APPWRITE_CONFIG.mediaBucketId,
+    fileId: created.$id,
+  });
+  return { url: viewUrl, fileId: created.$id };
+}
+
+export { ID };
