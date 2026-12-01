@@ -751,10 +751,9 @@ export function FloatingCategoriesButton() {
       onClick={() => setCategoriesDrawerOpen(true)}
       aria-label="تسوق حسب التصنيف"
       aria-expanded={categoriesDrawerOpen}
-      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] right-4 z-30 inline-flex h-11 items-center gap-2 whitespace-nowrap rounded-2xl bg-[#1a1818] px-4 text-[12.5px] font-extrabold text-white shadow-[0_14px_30px_-10px_rgba(26,24,24,0.65)] ring-2 ring-white/85 transition hover:bg-primary active:scale-95 md:bottom-8 md:right-8 md:h-12 md:px-5 md:text-[13px]"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] right-4 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[#1a1818] text-white shadow-[0_14px_30px_-10px_rgba(26,24,24,0.75)] ring-4 ring-white/70 transition hover:bg-primary hover:scale-105 active:scale-95 md:bottom-8 md:right-8"
     >
-      <LayoutGrid size={17} strokeWidth={2.2} className="shrink-0 text-primary" />
-      <span>تسوّق حسب التصنيف</span>
+      <Menu size={26} strokeWidth={2.2} />
     </button>
   );
 }
