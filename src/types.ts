@@ -128,7 +128,7 @@ export interface CartItem {
   qty: number;
 }
 
-export type OrderStatus = 'new' | 'preparing' | 'shipped' | 'done' | 'cancelled';
+export type OrderStatus = 'pending' | 'new' | 'preparing' | 'shipped' | 'done' | 'cancelled';
 
 export interface OrderCustomer {
   name: string;

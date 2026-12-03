@@ -78,13 +78,29 @@ export default function CheckoutPage() {
     [settings.deliveryMethods],
   );
 
-  const [form, setForm] = useState({
-    name: profile?.name || '',
-    phone: profile?.phone || '',
-    city: profile?.city || '',
-    address: profile?.address || '',
-    notes: '',
+  const [form, setForm] = useState(() => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem('newtech_store_checkout_form_v1');
+        if (raw) return JSON.parse(raw);
+      }
+    } catch {}
+    return {
+      name: profile?.name || '',
+      phone: profile?.phone || '',
+      city: profile?.city || '',
+      address: profile?.address || '',
+      notes: '',
+    };
   });
+
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('newtech_store_checkout_form_v1', JSON.stringify(form));
+      }
+    } catch {}
+  }, [form]);
   const [paymentKey, setPaymentKey] = useState(paymentMethods[0]?.key || 'cod');
   const [deliveryKey, setDeliveryKey] = useState(deliveryMethods[0]?.key || 'normal');
   const [paymentRef, setPaymentRef] = useState('');
@@ -117,8 +133,8 @@ export default function CheckoutPage() {
   const total = cartSubtotal + deliveryCost;
 
   const setField = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    setForm((prev) => ({ ...prev, [key]: e.target.value }));
-    setErrors((prev) => ({ ...prev, [key]: '' }));
+    setForm((prev: typeof form) => ({ ...prev, [key]: e.target.value }));
+    setErrors((prev: Record<string, string>) => ({ ...prev, [key]: '' }));
   };
 
   const handleCopyPaymentDetails = async () => {
@@ -164,7 +180,7 @@ export default function CheckoutPage() {
     return Object.keys(next).length === 0;
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validate()) return;
 
@@ -195,15 +211,32 @@ export default function CheckoutPage() {
       paymentRef: needsProof ? paymentRef.trim() : '',
       paymentProof: needsProof ? paymentProof : '',
       paymentVerified: false,
-      status: 'new',
+      status: 'pending',
       placedAt: new Date().toISOString(),
     };
 
-    placeOrder(newOrder);
-    clearCart();
-    setPlacedOrder(newOrder);
-    setSubmitting(false);
-    notify('تم إرسال طلبك بنجاح');
+    try {
+      // 1. First await confirmation that the order is saved in Appwrite
+      await placeOrder(newOrder);
+
+      // 2. Save order to customer's localStorage order history (handled in placeOrder via customerOrders state)
+      // 3. Clear active cart (while keeping saved name, phone, and address cached for next time)
+      clearCart();
+      setPlacedOrder(newOrder);
+
+      // 4. Finally open WhatsApp with the formatted order summary
+      const waPhone = String(settings.whatsapp || settings.phone || '').replace(/\D/g, '');
+      if (waPhone) {
+        openWhatsApp(waPhone, formatWhatsAppOrderText(newOrder, money));
+      }
+
+      notify('تم إرسال طلبك بنجاح');
+    } catch (err) {
+      console.error('Failed to submit order to Appwrite:', err);
+      notify('تعذّر حفظ الطلب في الخادم السحابي. يرجى التحقق من الاتصال والمحاولة مرة أخرى.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   if (placedOrder) {

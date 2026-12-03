@@ -299,6 +299,7 @@ export function ProductCard({ product }: { product: Product }) {
 
 export function OrderStatusBadge({ status }: { status: OrderStatus }) {
   const styles: Record<OrderStatus, string> = {
+    pending: 'bg-primary/10 text-primary',
     new: 'bg-primary/10 text-primary',
     preparing: 'bg-amber-500/12 text-amber-700',
     shipped: 'bg-blue-500/12 text-blue-700',

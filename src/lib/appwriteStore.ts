@@ -375,27 +375,12 @@ export async function deleteAppwriteCategory(id: string): Promise<void> {
   broadcastSyncTopic('categories');
 }
 
-export async function placeAppwriteOrder(order: Order, uid?: string): Promise<void> {
+export async function placeAppwriteOrder(order: Order): Promise<void> {
   const docId = toSafeAppwriteId(order.orderNo);
-  const docPerms = uid
-    ? [
-        Permission.read(Role.user(uid)),
-        Permission.update(Role.user(uid)),
-        Permission.read(Role.team('admins')),
-        Permission.update(Role.team('admins')),
-        Permission.delete(Role.team('admins')),
-      ]
-    : [
-        Permission.read(Role.team('admins')),
-        Permission.update(Role.team('admins')),
-        Permission.delete(Role.team('admins')),
-      ];
-
   await upsertDoc(
     APPWRITE_COLLECTIONS.orders,
     docId,
-    serializeOrderForAppwrite({ ...order, customerUid: uid || '' }),
-    docPerms,
+    serializeOrderForAppwrite({ ...order, customerUid: '' }),
   );
 
   const tracking: OrderTrackingInfo = {
@@ -418,11 +403,6 @@ export async function placeAppwriteOrder(order: Order, uid?: string): Promise<vo
     APPWRITE_COLLECTIONS.orderTracking,
     docId,
     serializeTrackingForAppwrite(tracking),
-    [
-      Permission.read(Role.any()),
-      Permission.update(Role.team('admins')),
-      Permission.delete(Role.team('admins')),
-    ],
   );
   broadcastSyncTopic('orders');
 }

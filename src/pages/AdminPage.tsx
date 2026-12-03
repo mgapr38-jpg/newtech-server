@@ -527,9 +527,10 @@ export default function AdminPage() {
   const dashboardStats = useMemo(() => {
     const activeOrders = orders.filter((o) => o.status !== 'cancelled');
     const totalRevenue = activeOrders.reduce((sum, o) => sum + Number(o.total || 0), 0);
-    const pendingCount = orders.filter((o) => o.status === 'new' || o.status === 'preparing').length;
+    const pendingCount = orders.filter((o) => o.status === 'pending' || o.status === 'new' || o.status === 'preparing').length;
     const avgOrder = activeOrders.length ? totalRevenue / activeOrders.length : 0;
     const statusCounts: Record<OrderStatus, number> = {
+      pending: 0,
       new: 0,
       preparing: 0,
       shipped: 0,

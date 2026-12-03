@@ -140,6 +140,7 @@ function writeSessionCache<T>(key: string, value: T) {
 }
 
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  pending: 'قيد الانتظار',
   new: 'جديد',
   preparing: 'قيد التحضير',
   shipped: 'تم الشحن',
@@ -147,7 +148,7 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   cancelled: 'ملغي',
 };
 
-export const ORDER_STATUSES: OrderStatus[] = ['new', 'preparing', 'shipped', 'done', 'cancelled'];
+export const ORDER_STATUSES: OrderStatus[] = ['pending', 'new', 'preparing', 'shipped', 'done', 'cancelled'];
 
 export function getRootCategories(categories: Category[]): Category[] {
   const keys = new Set(categories.map((c) => c.key).filter(Boolean));
@@ -502,21 +503,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [products, setProducts] = useState<Product[]>(() =>
     Array.isArray(cachedCatalogInit?.products) ? cachedCatalogInit.products : initialProducts,
   );
-  const [cart, setCart] = useState<CartItem[]>(() => readSessionCache<CartItem[]>(SESSION_KEYS.cart, []));
+  const [cart, setCart] = useState<CartItem[]>(() => readLocalStorageJson<CartItem[]>(SESSION_KEYS.cart, []));
   const [favorites, setFavorites] = useState<string[]>(() => {
     const localFavs = normalizeFavoritesList(readLocalStorageJson<string[]>(FAVORITES_STORAGE_KEY, []));
     const sessionFavs = normalizeFavoritesList(readSessionCache<string[]>(SESSION_KEYS.favorites, []));
     return normalizeFavoritesList([...localFavs, ...sessionFavs]);
   });
   const [customerOrders, setCustomerOrders] = useState<Order[]>(() =>
-    readSessionCache<Order[]>(SESSION_KEYS.orders, []),
+    readLocalStorageJson<Order[]>(SESSION_KEYS.orders, []),
   );
   const [adminOrders, setAdminOrders] = useState<Order[]>([]);
   const [managers, setManagers] = useState<ManagerRecord[]>([]);
   const [credentialManagers, setCredentialManagers] = useState<AdminUserRecord[]>([]);
   const [backups, setBackups] = useState<StoreBackupMeta[]>([]);
   const [profile, setProfile] = useState<CustomerProfile | null>(() =>
-    readSessionCache<CustomerProfile | null>(SESSION_KEYS.profile, null),
+    readLocalStorageJson<CustomerProfile | null>(SESSION_KEYS.profile, null),
   );
   const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -568,21 +569,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [sharingProduct, setSharingProduct] = useState<Product | null>(null);
   const [promoPreviewOpen, setPromoPreviewOpen] = useState(false);
 
-  useEffect(() => writeSessionCache(SESSION_KEYS.cart, cart), [cart]);
+  useEffect(() => writeLocalStorageJson(SESSION_KEYS.cart, cart), [cart]);
   useEffect(() => {
     writeLocalStorageJson(FAVORITES_STORAGE_KEY, favorites);
     writeSessionCache(SESSION_KEYS.favorites, favorites);
   }, [favorites]);
-  useEffect(() => writeSessionCache(SESSION_KEYS.orders, customerOrders), [customerOrders]);
-  useEffect(() => writeSessionCache(SESSION_KEYS.profile, profile), [profile]);
+  useEffect(() => writeLocalStorageJson(SESSION_KEYS.orders, customerOrders), [customerOrders]);
+  useEffect(() => writeLocalStorageJson(SESSION_KEYS.profile, profile), [profile]);
 
-  // Clear legacy localStorage store copies (keeping persistent localStorage favorites & v3 catalog cache)
+  // Clear legacy localStorage catalog cache copies
   useEffect(() => {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.removeItem('newtech_store_orders_v1');
-        localStorage.removeItem('newtech_store_profile_v1');
-        localStorage.removeItem('newtech_store_cart_v1');
         localStorage.removeItem('newtech_public_catalog_cache_v1');
         localStorage.removeItem('newtech_public_catalog_cache_v2');
       }
@@ -1308,16 +1306,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const placeOrder = useCallback(
     async (order: Order) => {
-      const uid = cloudUser?.uid || '';
-      const orderWithUid: Order = {
+      const orderWithStatus: Order = {
         ...order,
-        customerUid: uid,
+        status: order.status || 'pending',
       };
-
-      setCustomerOrders((prev) => [orderWithUid, ...prev]);
-      await placeAppwriteOrder(orderWithUid, uid || undefined);
+      await placeAppwriteOrder(orderWithStatus);
+      setCustomerOrders((prev) => [orderWithStatus, ...prev]);
     },
-    [cloudUser?.uid],
+    [],
   );
 
   const trackOrderById = useCallback(

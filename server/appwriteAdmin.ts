@@ -47,9 +47,9 @@ import type {
 
 export const APPWRITE_SERVER_CONFIG = {
   endpoint: (process.env.APPWRITE_ENDPOINT || process.env.VITE_APPWRITE_ENDPOINT || 'https://fra.cloud.appwrite.io/v1').trim(),
-  projectId: (process.env.APPWRITE_PROJECT_ID || process.env.VITE_APPWRITE_PROJECT_ID || '').trim(),
+  projectId: (process.env.APPWRITE_PROJECT_ID || process.env.VITE_APPWRITE_PROJECT_ID || '6b0c9f530016e1a1b5c7').trim(),
   apiKey: (process.env.APPWRITE_API_KEY || '').trim(),
-  databaseId: (process.env.APPWRITE_DATABASE_ID || process.env.VITE_APPWRITE_DATABASE_ID || 'new_tech_db').trim(),
+  databaseId: (process.env.APPWRITE_DATABASE_ID || process.env.VITE_APPWRITE_DATABASE_ID || 'newtech_db').trim(),
   mediaBucketId: (process.env.APPWRITE_MEDIA_BUCKET_ID || process.env.VITE_APPWRITE_MEDIA_BUCKET_ID || 'store_media').trim(),
   backupBucketId: (process.env.APPWRITE_BACKUP_BUCKET_ID || 'store_backups_encrypted').trim(),
 };
