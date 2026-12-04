@@ -14,6 +14,7 @@ import {
   serializeSettingsForAppwrite,
   serializeTrackingForAppwrite,
   serializeUserProfileForAppwrite,
+  sortProductsForDisplay,
   toCaseSafeAppwriteId,
   toSafeAppwriteId,
 } from '../../shared/appwriteSchema';
@@ -84,13 +85,9 @@ export async function fetchAppwritePublicCatalog(): Promise<{
     .map(deserializeCategoryFromAppwrite)
     .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
 
-  const products = prodDocs
-    .map(deserializeProductFromAppwrite)
-    .sort((a, b) => {
-      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-      return tb - ta;
-    });
+  const products = sortProductsForDisplay(
+    prodDocs.map(deserializeProductFromAppwrite),
+  );
 
   return { settings, categories, products };
 }
@@ -362,6 +359,66 @@ export async function upsertAppwriteProduct(product: Product): Promise<void> {
 export async function deleteAppwriteProduct(id: string): Promise<void> {
   await appwriteDatabases.deleteDocument(getDbId(), APPWRITE_COLLECTIONS.products, toCaseSafeAppwriteId(id, 'prod'));
   broadcastSyncTopic('products');
+}
+
+export async function updateAppwriteProductsOrder(
+  orderedProducts: Product[],
+  previousOrderMap?: Map<string, number | undefined>,
+): Promise<number> {
+  await hydrateAppwriteRuntimeConfig();
+  const toUpdate: Array<{ product: Product; nextOrder: number }> = [];
+  orderedProducts.forEach((product, idx) => {
+    const prevOrder = previousOrderMap
+      ? previousOrderMap.get(product.id || product.sku)
+      : product.sortOrder;
+    if (typeof prevOrder !== 'number' || !Number.isFinite(prevOrder) || Math.round(prevOrder) !== idx) {
+      toUpdate.push({ product: { ...product, sortOrder: idx }, nextOrder: idx });
+    }
+  });
+
+  if (toUpdate.length === 0) return 0;
+
+  const updateOne = async (item: { product: Product; nextOrder: number }) => {
+    const safeId = toCaseSafeAppwriteId(item.product.id || item.product.sku, 'prod');
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await appwriteDatabases.updateDocument(
+          getDbId(),
+          APPWRITE_COLLECTIONS.products,
+          safeId,
+          { sortOrder: item.nextOrder },
+        );
+        return;
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? Number((err as { code?: unknown }).code)
+            : 0;
+        if (code === 429 && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+          continue;
+        }
+        if (code === 404) {
+          await upsertDoc(
+            APPWRITE_COLLECTIONS.products,
+            safeId,
+            serializeProductForAppwrite(item.product),
+          );
+          return;
+        }
+        throw err;
+      }
+    }
+  };
+
+  const BATCH_SIZE = 5;
+  for (let i = 0; i < toUpdate.length; i += BATCH_SIZE) {
+    const batch = toUpdate.slice(i, i + BATCH_SIZE);
+    await Promise.all(batch.map(updateOne));
+  }
+
+  broadcastSyncTopic('products');
+  return toUpdate.length;
 }
 
 export async function upsertAppwriteCategory(category: Category): Promise<void> {

@@ -208,7 +208,7 @@ export function serializeProductForAppwrite(product: Product): Record<string, un
   const sku = String(product.sku || product.id || '').trim().slice(0, 128);
   const images = Array.isArray(product.images) ? product.images.slice(0, 12) : [];
   const features = Array.isArray(product.features) ? product.features.slice(0, 100) : [];
-  return {
+  const payload: Record<string, unknown> = {
     id: String(product.id || sku).slice(0, 128),
     sku,
     name: String(product.name || '').slice(0, 240),
@@ -226,11 +226,20 @@ export function serializeProductForAppwrite(product: Product): Record<string, un
     credit: String(product.credit || 'New Tech').slice(0, 120),
     createdAt: String(product.createdAt || new Date().toISOString()).slice(0, 64),
   };
+  if (typeof product.sortOrder === 'number' && Number.isFinite(product.sortOrder)) {
+    payload.sortOrder = Math.max(0, Math.round(product.sortOrder));
+  }
+  return payload;
 }
 
 export function deserializeProductFromAppwrite(doc: Record<string, unknown>): Product {
   const images = safeJsonParse<string[]>(doc.imagesJson, []);
   const image = String(doc.image || images[0] || '');
+  const rawSortOrder = doc.sortOrder;
+  const parsedSortOrder =
+    rawSortOrder !== null && rawSortOrder !== undefined && rawSortOrder !== '' && Number.isFinite(Number(rawSortOrder))
+      ? Number(rawSortOrder)
+      : undefined;
   return {
     id: String(doc.id || doc.$id || ''),
     sku: String(doc.sku || doc.id || doc.$id || ''),
@@ -247,8 +256,26 @@ export function deserializeProductFromAppwrite(doc: Record<string, unknown>): Pr
     image,
     images: images.length ? images : image ? [image] : [],
     credit: String(doc.credit || 'New Tech'),
+    sortOrder: parsedSortOrder,
     createdAt: String(doc.createdAt || doc.$createdAt || ''),
   };
+}
+
+export function sortProductsForDisplay(list: Product[]): Product[] {
+  return [...list].sort((a, b) => {
+    const aOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : null;
+    const bOrder = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : null;
+    if (aOrder !== null && bOrder !== null) {
+      if (aOrder !== bOrder) return aOrder - bOrder;
+    } else if (aOrder !== null) {
+      return -1;
+    } else if (bOrder !== null) {
+      return 1;
+    }
+    const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    return tb - ta;
+  });
 }
 
 export function serializeOrderForAppwrite(order: Order): Record<string, unknown> {

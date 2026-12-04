@@ -14,6 +14,9 @@ import {
   usernameToAppwriteAdminEmail,
 } from '../lib/appwrite';
 import {
+  sortProductsForDisplay,
+} from '../../shared/appwriteSchema';
+import {
   createAppwriteJWT,
   deleteAppwriteCategory,
   deleteAppwriteOrder,
@@ -32,6 +35,7 @@ import {
   toggleAppwriteCredentialManager,
   trackAppwriteOrder,
   updateAppwriteOrder,
+  updateAppwriteProductsOrder,
   upsertAppwriteCategory,
   upsertAppwriteProduct,
 } from '../lib/appwriteStore';
@@ -281,6 +285,7 @@ interface StoreContextValue {
   saveSettings: (patch: Partial<StoreSettings>) => Promise<void>;
   uploadPromoMedia: (dataUrl: string) => Promise<{ url: string; mediaType: 'image' | 'video' }>;
   upsertProduct: (product: Product) => Promise<void>;
+  saveProductsOrder: (orderedProducts: Product[]) => Promise<void>;
   deleteProduct: (id: string) => Promise<void>;
   upsertCategory: (category: Category) => Promise<void>;
   deleteCategory: (id: string) => Promise<void>;
@@ -405,6 +410,9 @@ function sanitizeProductForCloud(product: Product): Product {
     image: String(product.image || images[0] || '').slice(0, 500000),
     images,
     credit: String(product.credit || 'New Tech').trim().slice(0, 120),
+    ...(typeof product.sortOrder === 'number' && Number.isFinite(product.sortOrder)
+      ? { sortOrder: Math.max(0, Math.round(product.sortOrder)) }
+      : {}),
     createdAt: String(product.createdAt || new Date().toISOString()).slice(0, 64),
   };
 }
@@ -484,11 +492,7 @@ function sanitizeSettingsForCloud(raw: StoreSettings): StoreSettings {
 }
 
 function sortProductsNewestFirst(list: Product[]): Product[] {
-  return [...list].sort((a, b) => {
-    const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-    const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-    return tb - ta;
-  });
+  return sortProductsForDisplay(list);
 }
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
@@ -501,7 +505,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     Array.isArray(cachedCatalogInit?.categories) ? cachedCatalogInit.categories : initialCategories,
   );
   const [products, setProducts] = useState<Product[]>(() =>
-    Array.isArray(cachedCatalogInit?.products) ? cachedCatalogInit.products : initialProducts,
+    Array.isArray(cachedCatalogInit?.products) ? sortProductsForDisplay(cachedCatalogInit.products) : initialProducts,
   );
   const [cart, setCart] = useState<CartItem[]>(() => readLocalStorageJson<CartItem[]>(SESSION_KEYS.cart, []));
   const [favorites, setFavorites] = useState<string[]>(() => {
@@ -1471,13 +1475,64 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       await upsertAppwriteProduct(clean);
       setProducts((prev) => {
-        const next = applyLocalState(prev);
+        const next = sortProductsForDisplay(applyLocalState(prev));
         writePublicCatalogCache({ settings, categories, products: next });
         return next;
       });
       void createCloudBackup('auto').catch(() => {});
     },
     [settings, categories, isCloudAdmin],
+  );
+
+  const saveProductsOrder = useCallback(
+    async (orderedProducts: Product[]) => {
+      if (!isCloudAdmin) {
+        throw new Error('يجب تسجيل الدخول كمسؤول سحابي لحفظ ترتيب المنتجات');
+      }
+      const prevOrderMap = new Map<string, number | undefined>();
+      products.forEach((p) => {
+        prevOrderMap.set(p.id || p.sku, p.sortOrder);
+      });
+
+      const seenIds = new Set<string>();
+      const combined: Product[] = [];
+      for (const p of orderedProducts) {
+        const key = p.id || p.sku;
+        if (!key || seenIds.has(key)) continue;
+        seenIds.add(key);
+        combined.push(p);
+      }
+      for (const p of products) {
+        const key = p.id || p.sku;
+        if (!key || seenIds.has(key)) continue;
+        seenIds.add(key);
+        combined.push(p);
+      }
+
+      const normalized = combined.map((p, idx) => ({
+        ...p,
+        sortOrder: idx,
+      }));
+
+      await updateAppwriteProductsOrder(normalized, prevOrderMap);
+
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem(PUBLIC_CATALOG_CACHE_KEY);
+        }
+      } catch {
+        // ignore
+      }
+
+      serverCatalogRef.current = {
+        ...serverCatalogRef.current,
+        products: normalized,
+      };
+      setProducts(normalized);
+      writePublicCatalogCache({ settings, categories, products: normalized });
+      void createCloudBackup('auto').catch(() => {});
+    },
+    [products, settings, categories, isCloudAdmin],
   );
 
   const deleteProduct = useCallback(
@@ -1683,6 +1738,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       saveSettings,
       uploadPromoMedia,
       upsertProduct,
+      saveProductsOrder,
       deleteProduct,
       upsertCategory,
       deleteCategory,
@@ -1749,6 +1805,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       saveSettings,
       uploadPromoMedia,
       upsertProduct,
+      saveProductsOrder,
       deleteProduct,
       upsertCategory,
       deleteCategory,

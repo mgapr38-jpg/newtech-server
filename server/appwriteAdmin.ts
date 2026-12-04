@@ -30,6 +30,7 @@ import {
   serializeSettingsForAppwrite,
   serializeTrackingForAppwrite,
   serializeUserProfileForAppwrite,
+  sortProductsForDisplay,
   toCaseSafeAppwriteId,
   toSafeAppwriteId,
   usernameToAppwriteAdminEmail,
@@ -409,6 +410,7 @@ const COLLECTION_SPECS: CollectionSpec[] = [
       { type: 'string', key: 'image', size: 500000 },
       { type: 'string', key: 'imagesJson', size: 250000 },
       { type: 'string', key: 'credit', size: 120 },
+      { type: 'integer', key: 'sortOrder' },
       { type: 'string', key: 'createdAt', size: 64 },
     ],
     indexes: [
@@ -1165,9 +1167,9 @@ export async function fetchAppwriteCatalogSnapshot(): Promise<{
   const categories = catDocs
     .map((d) => deserializeCategoryFromAppwrite(d))
     .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
-  const products = prodDocs
-    .map((d) => deserializeProductFromAppwrite(d))
-    .sort((a, b) => (Date.parse(String(b.createdAt || '')) || 0) - (Date.parse(String(a.createdAt || '')) || 0));
+  const products = sortProductsForDisplay(
+    prodDocs.map((d) => deserializeProductFromAppwrite(d)),
+  );
 
   return { settings, categories, products };
 }

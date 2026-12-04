@@ -117,6 +117,7 @@ export interface Product {
   image: string;
   images: string[];
   credit: string;
+  sortOrder?: number;
   createdAt: string;
 }
 

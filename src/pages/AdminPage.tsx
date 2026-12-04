@@ -1,16 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
   Ban,
   Check,
-  CheckCircle2,
   CreditCard,
-  Database,
-  Download,
   FileText,
   Film,
+  GripVertical,
   Headset,
   Image as ImageIcon,
   KeyRound,
@@ -26,13 +24,14 @@ import {
   Save,
   Search,
   Shield,
-  ShieldCheck,
   ShoppingBag,
   Star,
   Tag,
   Trash2,
+  TrendingUp,
   Upload,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { Link } from '../context/RouterContext';
@@ -44,7 +43,6 @@ import {
 } from '../context/StoreContext';
 import {
   CategoryIcon,
-  OrderStatusBadge,
   ProductImage,
   PromoMediaPreview,
   StoreLogo,
@@ -108,6 +106,58 @@ const SERVICE_ICON_OPTIONS = [
   { value: 'card', label: 'دفع إلكتروني' },
 ];
 
+// Scoped Crimson / Oxblood Red & White Glassmorphism style tokens (strictly local to AdminPage)
+const GLASS_SHELL_BG =
+  'relative min-h-dvh overflow-x-hidden bg-[#0f0407] bg-[radial-gradient(ellipse_at_top_right,rgba(128,0,32,0.45),transparent_58%),radial-gradient(ellipse_at_bottom_left,rgba(69,10,10,0.92),#0f0407_65%),linear-gradient(155deg,#0f0407_0%,#1c070c_50%,#450a0a_100%)] text-white';
+const GLASS_CARD =
+  'glass-card rounded-2xl border border-white/20 bg-white/10 backdrop-blur-xl shadow-[0_20px_50px_-20px_rgba(0,0,0,0.75)] transition-all duration-300';
+const GLASS_CARD_HOVER = `${GLASS_CARD} hover:-translate-y-1 hover:border-white/30 hover:bg-white/[0.14]`;
+const GLASS_SUBCARD =
+  'glass-card rounded-2xl border border-white/20 bg-white/10 backdrop-blur-md transition-all duration-300';
+const GLASS_INPUT =
+  'w-full rounded-2xl border border-white/20 bg-white/10 px-3.5 py-2.5 text-[13px] font-medium text-white placeholder:text-white/50 transition focus:border-[#dc2626] focus:bg-white/15 focus:outline-none';
+const GLASS_INPUT_COMPACT =
+  'rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-[12px] font-medium text-white placeholder:text-white/50 transition focus:border-[#dc2626] focus:bg-white/15 focus:outline-none';
+const GLASS_SELECT =
+  'rounded-2xl border border-white/20 bg-white/10 px-3 py-2.5 text-[12.5px] font-bold text-white transition focus:border-[#dc2626] focus:bg-white/15 focus:outline-none [&>option]:bg-[#1c070c] [&>option]:text-white';
+const GLASS_SELECT_COMPACT =
+  'rounded-xl border border-white/20 bg-white/10 px-2.5 py-1.5 text-[11.5px] font-bold text-white transition focus:border-[#dc2626] focus:outline-none [&>option]:bg-[#1c070c] [&>option]:text-white';
+const GLASS_BTN_CRIMSON =
+  'inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#800020] to-[#b91c1c] font-extrabold text-white shadow-lg shadow-red-950/50 transition-all duration-300 hover:from-[#991b1b] hover:to-[#dc2626] disabled:opacity-50';
+const GLASS_BTN_SKY = GLASS_BTN_CRIMSON;
+const GLASS_BTN_EMERALD = GLASS_BTN_CRIMSON;
+const GLASS_BTN_GHOST =
+  'inline-flex items-center justify-center gap-1.5 rounded-2xl border border-white/20 bg-white/10 font-bold text-white/85 transition hover:border-white/35 hover:bg-white/15 hover:text-white';
+
+function AdminAmbientGlow() {
+  return (
+    <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
+      <div className="absolute -top-36 right-1/4 h-[28rem] w-[28rem] rounded-full bg-[#800020]/35 blur-3xl" />
+      <div className="absolute bottom-0 left-1/5 h-[24rem] w-[24rem] rounded-full bg-[#dc2626]/15 blur-3xl" />
+    </div>
+  );
+}
+
+function AdminOrderStatusBadge({ status }: { status: OrderStatus }) {
+  const styles: Record<OrderStatus, string> = {
+    pending: 'border-red-400/35 bg-[#800020]/45 text-white',
+    new: 'border-red-400/35 bg-[#800020]/45 text-white',
+    preparing: 'border-amber-300/35 bg-amber-500/20 text-amber-100',
+    shipped: 'border-white/30 bg-white/15 text-white',
+    done: 'border-emerald-300/35 bg-emerald-500/20 text-emerald-100',
+    cancelled: 'border-white/15 bg-white/10 text-white/60',
+  };
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold ${
+        styles[status] || styles.new
+      }`}
+    >
+      {ORDER_STATUS_LABELS[status] || status}
+    </span>
+  );
+}
+
 function OwnerStarPicker({
   value,
   onChange,
@@ -131,7 +181,7 @@ function OwnerStarPicker({
           >
             <Star
               size={size}
-              className={active ? 'fill-[#F4B740] text-[#F4B740]' : 'text-[#D8CECC]'}
+              className={active ? 'fill-amber-400 text-amber-400' : 'text-white/20 hover:text-white/40'}
             />
           </button>
         );
@@ -175,28 +225,42 @@ function AdminAuthGate() {
 
   if (!ownerStatus.loaded) {
     return (
-      <div className="warm-wash flex min-h-dvh items-center justify-center px-4 py-10">
-        <div className="w-full max-w-sm rounded-3xl border border-black/[0.08] bg-white p-8 text-center shadow-lg">
-          <StoreLogo logo={settings.logo} alt={settings.storeName} className="mx-auto h-14 w-14" iconSize={24} />
-          <p className="mt-4 text-[13px] font-bold text-[#9C8A88]">جارٍ التحقق من حالة السحابة ولوحة التحكم...</p>
+      <div dir="rtl" className={`${GLASS_SHELL_BG} flex items-center justify-center px-4 py-10`}>
+        <AdminAmbientGlow />
+        <div className={`relative z-10 w-full max-w-sm p-8 text-center ${GLASS_CARD}`}>
+          <StoreLogo
+            logo={settings.logo}
+            alt={settings.storeName}
+            className="mx-auto h-14 w-14"
+            iconSize={24}
+            iconClassName="bg-gradient-to-br from-[#800020] to-[#dc2626] text-white shadow-lg shadow-red-950/60"
+          />
+          <p className="mt-4 text-[13px] font-bold text-white/75">جارٍ التحقق من حالة السحابة ولوحة التحكم...</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="warm-wash flex min-h-dvh items-center justify-center px-4 py-10">
-      <div className="w-full max-w-md rounded-3xl border border-black/[0.08] bg-white p-6 shadow-[0_28px_60px_-34px_rgba(26,24,24,0.35)] md:p-8">
+    <div dir="rtl" className={`${GLASS_SHELL_BG} flex items-center justify-center px-4 py-10`}>
+      <AdminAmbientGlow />
+      <div className={`relative z-10 w-full max-w-md p-6 md:p-8 ${GLASS_CARD}`}>
         <div className="flex flex-col items-center text-center">
-          <StoreLogo logo={settings.logo} alt={settings.storeName} className="h-14 w-14" iconSize={24} />
-          <span className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-3 py-1 text-[11px] font-extrabold text-primary">
+          <StoreLogo
+            logo={settings.logo}
+            alt={settings.storeName}
+            className="h-14 w-14"
+            iconSize={24}
+            iconClassName="bg-gradient-to-br from-[#800020] to-[#dc2626] text-white shadow-lg shadow-red-950/60"
+          />
+          <span className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-[#800020]/50 px-3 py-1 text-[11px] font-extrabold text-white">
             <Lock size={12} />
             <span>Appwrite Cloud Auth · دخول الإدارة المصرح بها فقط</span>
           </span>
-          <h1 className="font-display mt-3 text-xl font-extrabold text-[#1a1818]">
+          <h1 className="font-display mt-3 text-xl font-extrabold text-white">
             تسجيل دخول لوحة التحكم
           </h1>
-          <p className="mt-1 text-[12.5px] font-medium text-[#9C8A88]">
+          <p className="mt-1 text-[12.5px] font-medium text-white/75">
             أدخل البريد الإلكتروني أو اسم المستخدم وكلمة المرور للدخول إلى لوحة التحكم عبر Appwrite Cloud.
           </p>
         </div>
@@ -204,7 +268,7 @@ function AdminAuthGate() {
         {error && (
           <div
             role="alert"
-            className="mt-4 rounded-2xl border border-primary/25 bg-primary/5 px-4 py-3 text-[12.5px] font-bold text-primary"
+            className="mt-4 rounded-2xl border border-rose-500/35 bg-rose-500/15 px-4 py-3 text-[12.5px] font-bold text-rose-200"
           >
             <p>{error}</p>
           </div>
@@ -212,7 +276,7 @@ function AdminAuthGate() {
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-3.5">
           <div>
-            <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+            <label className="mb-1.5 block text-[11.5px] font-bold text-white/75">
               البريد الإلكتروني أو اسم المستخدم
             </label>
             <input
@@ -225,12 +289,12 @@ function AdminAuthGate() {
               }}
               placeholder="admin@example.com أو owner_newtech"
               dir="ltr"
-              className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-4 py-3 text-right text-[13.5px] font-medium text-[#1a1818] focus:border-primary/40 focus:bg-white focus:outline-none"
+              className={`${GLASS_INPUT} py-3 text-right text-[13.5px]`}
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">كلمة المرور</label>
+            <label className="mb-1.5 block text-[11.5px] font-bold text-white/75">كلمة المرور</label>
             <input
               type="password"
               required
@@ -242,14 +306,14 @@ function AdminAuthGate() {
               }}
               placeholder="••••••••"
               dir="ltr"
-              className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-4 py-3 text-right text-[13.5px] font-medium text-[#1a1818] focus:border-primary/40 focus:bg-white focus:outline-none"
+              className={`${GLASS_INPUT} py-3 text-right text-[13.5px]`}
             />
           </div>
 
           <button
             type="submit"
             disabled={busy}
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-primary text-[13.5px] font-extrabold text-white shadow-[0_14px_26px_-14px_rgba(224,69,80,0.9)] transition hover:bg-primary-hover disabled:opacity-60"
+            className={`h-12 w-full text-[13.5px] ${GLASS_BTN_SKY}`}
           >
             <KeyRound size={16} />
             <span>{busy ? 'جارٍ التحقق عبر Appwrite Cloud...' : 'دخول الإدارة'}</span>
@@ -259,7 +323,7 @@ function AdminAuthGate() {
         <div className="mt-5 text-center">
           <Link
             to="/"
-            className="inline-flex items-center gap-1.5 text-[12px] font-bold text-[#9C8A88] hover:text-primary"
+            className="inline-flex items-center gap-1.5 text-[12px] font-bold text-white/75 transition hover:text-white"
           >
             <ArrowRight size={14} />
             <span>العودة إلى واجهة المتجر</span>
@@ -290,6 +354,7 @@ export default function AdminPage() {
     uploadPromoMedia,
     upsertProduct,
     deleteProduct,
+    saveProductsOrder,
     upsertCategory,
     deleteCategory,
     updateOrder,
@@ -325,12 +390,18 @@ export default function AdminPage() {
   const [appwriteActionMsg, setAppwriteActionMsg] = useState<string | null>(null);
   const [confirmAppwriteRestoreId, setConfirmAppwriteRestoreId] = useState<string | null>(null);
 
-  // Product editor state
+  // Product editor & reorder state
   const [prodSearch, setProdSearch] = useState('');
   const [prodCatFilter, setProdCatFilter] = useState('all');
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
   const [prodFeaturesText, setProdFeaturesText] = useState('');
   const [newImageUrl, setNewImageUrl] = useState('');
+  const [orderedProductsDraft, setOrderedProductsDraft] = useState<Product[]>(() => products);
+  const [orderDirty, setOrderDirty] = useState(false);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [draggedProdId, setDraggedProdId] = useState<string | null>(null);
+  const [dragOverProdId, setDragOverProdId] = useState<string | null>(null);
+  const touchDraggedIdRef = useRef<string | null>(null);
 
   // Category editor state
   const [editingCategory, setEditingCategory] = useState<Partial<Category> | null>(null);
@@ -540,23 +611,99 @@ export default function AdminPage() {
     orders.forEach((o) => {
       if (statusCounts[o.status] !== undefined) statusCounts[o.status] += 1;
     });
+    const activeOrdersPct = orders.length ? Math.round((activeOrders.length / orders.length) * 100) : 0;
+    const completedOrdersPct = orders.length ? Math.round((statusCounts.done / orders.length) * 100) : 0;
+    const discountedProductsCount = products.filter(
+      (p) => p.oldPrice && Number(p.oldPrice) > Number(p.price),
+    ).length;
+    const discountedPct = products.length
+      ? Math.round((discountedProductsCount / products.length) * 100)
+      : 0;
+    const uniqueCustomersCount = new Set(
+      orders.map((o) => (o.customer?.phone || o.customer?.name || '').trim()).filter(Boolean),
+    ).size;
+    const rootCategoriesCount = getRootCategories(categories).length;
     const topRatedProducts = [...products]
       .sort(
         (a, b) =>
           Number(b.ownerRating || b.rating || 0) - Number(a.ownerRating || a.rating || 0),
       )
       .slice(0, 5);
-    return { totalRevenue, pendingCount, avgOrder, statusCounts, topRatedProducts };
-  }, [orders, products]);
+    return {
+      totalRevenue,
+      pendingCount,
+      avgOrder,
+      statusCounts,
+      activeOrdersPct,
+      completedOrdersPct,
+      discountedProductsCount,
+      discountedPct,
+      uniqueCustomersCount,
+      rootCategoriesCount,
+      topRatedProducts,
+    };
+  }, [orders, products, categories]);
+
+  // Keep draft order synced with live products when there are no unsaved reorder edits
+  useEffect(() => {
+    if (!orderDirty) {
+      setOrderedProductsDraft(products);
+    }
+  }, [products, orderDirty]);
+
+  const moveProductById = useCallback((sourceId: string, targetId: string) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    setOrderedProductsDraft((prev) => {
+      const fromIndex = prev.findIndex((p) => p.id === sourceId);
+      const toIndex = prev.findIndex((p) => p.id === targetId);
+      if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+    setOrderDirty(true);
+  }, []);
 
   const filteredProducts = useMemo(() => {
     const q = prodSearch.trim().toLowerCase();
-    return products.filter((p) => {
+    return orderedProductsDraft.filter((p) => {
       if (prodCatFilter !== 'all' && p.category !== prodCatFilter) return false;
       if (!q) return true;
       return `${p.name} ${p.sku} ${p.desc}`.toLowerCase().includes(q);
     });
-  }, [products, prodSearch, prodCatFilter]);
+  }, [orderedProductsDraft, prodSearch, prodCatFilter]);
+
+  const stepProductOrder = useCallback(
+    (productId: string, delta: -1 | 1) => {
+      const currentFilteredIdx = filteredProducts.findIndex((p) => p.id === productId);
+      const targetFilteredIdx = currentFilteredIdx + delta;
+      if (
+        currentFilteredIdx === -1 ||
+        targetFilteredIdx < 0 ||
+        targetFilteredIdx >= filteredProducts.length
+      ) {
+        return;
+      }
+      const targetId = filteredProducts[targetFilteredIdx].id;
+      moveProductById(productId, targetId);
+    },
+    [filteredProducts, moveProductById],
+  );
+
+  const handleSaveProductsOrder = async () => {
+    if (!orderDirty || savingOrder) return;
+    setSavingOrder(true);
+    try {
+      await saveProductsOrder(orderedProductsDraft);
+      setOrderDirty(false);
+      notify('تم حفظ ترتيب المنتجات ومزامنته مع المتجر بنجاح');
+    } catch (err) {
+      notify(formatAppwriteUiError(err, 'تعذّر حفظ ترتيب المنتجات'));
+    } finally {
+      setSavingOrder(false);
+    }
+  };
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -650,6 +797,7 @@ export default function AdminPage() {
       images: imgs,
       credit: (editingProduct.credit || settings.storeName).trim(),
       createdAt: editingProduct.createdAt || new Date().toISOString(),
+      sortOrder: editingProduct.sortOrder,
     };
     try {
       await upsertProduct(saved);
@@ -841,24 +989,31 @@ export default function AdminPage() {
   };
 
   return (
-    <div className="warm-wash min-h-dvh">
-      <div className="mx-auto w-full max-w-6xl px-4 py-5 md:px-8 md:py-8">
+    <div dir="rtl" className={GLASS_SHELL_BG}>
+      <AdminAmbientGlow />
+      <div className="relative z-10 mx-auto w-full max-w-7xl px-4 py-5 md:px-8 md:py-8">
         {/* Top Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-black/[0.06] bg-white p-4">
-          <div className="flex items-center gap-3">
-            <StoreLogo logo={settings.logo} alt={settings.storeName} className="h-11 w-11" iconSize={20} />
+        <header className={`flex flex-wrap items-center justify-between gap-4 p-4 md:px-6 ${GLASS_CARD}`}>
+          <div className="flex items-center gap-3.5">
+            <StoreLogo
+              logo={settings.logo}
+              alt={settings.storeName}
+              className="h-11 w-11 ring-1 ring-white/25"
+              iconSize={20}
+              iconClassName="bg-gradient-to-br from-[#800020] to-[#dc2626] text-white shadow-lg shadow-red-950/50"
+            />
             <div>
-              <div className="flex items-center gap-2">
-                <h1 className="font-display text-[18px] font-extrabold leading-none text-[#1a1818]">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-display text-[18px] font-extrabold leading-none text-white">
                   لوحة التحكم المتكاملة
                 </h1>
-                <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-[10.5px] font-extrabold text-primary">
+                <span className="rounded-full border border-white/25 bg-[#800020]/60 px-2.5 py-0.5 text-[10.5px] font-extrabold text-white">
                   {isOwner ? 'المالك' : 'مدير'}
                 </span>
               </div>
-              <p className="mt-1.5 text-[11.5px] font-bold text-[#9C8A88]">
+              <p className="mt-1.5 text-[11.5px] font-medium text-white/75">
                 {settings.storeName} · مسجّل كـ{' '}
-                <span dir="ltr" className="text-[#1a1818]">
+                <span dir="ltr" className="font-bold text-white">
                   {adminSession.email || adminSession.username}
                 </span>
               </p>
@@ -868,23 +1023,23 @@ export default function AdminPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Link
               to="/"
-              className="inline-flex h-10 items-center gap-1.5 rounded-2xl border border-black/10 bg-white px-3.5 text-[12px] font-bold text-[#5B5150] transition hover:bg-black/[0.04]"
+              className={`h-10 px-4 text-[12px] whitespace-nowrap shrink-0 ${GLASS_BTN_GHOST}`}
             >
               عرض المتجر
             </Link>
             <button
               type="button"
               onClick={logoutAdmin}
-              className="inline-flex h-10 items-center gap-1.5 rounded-2xl border border-primary/25 bg-primary/5 px-3.5 text-[12px] font-bold text-primary transition hover:bg-primary/10"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl border border-[#dc2626]/40 bg-[#800020]/45 px-4 text-[12px] font-bold text-white transition hover:border-white/40 hover:bg-[#b91c1c]"
             >
               <LogOut size={14} />
               <span>تسجيل الخروج</span>
             </button>
           </div>
-        </div>
+        </header>
 
         {/* Navigation Tabs */}
-        <div className="no-scrollbar mt-4 flex items-center gap-2 overflow-x-auto pb-1">
+        <nav className="no-scrollbar mt-4 flex items-center gap-2 overflow-x-auto pb-1">
           {visibleTabs.map((t) => {
             const Icon = t.icon;
             const active = tab === t.key;
@@ -893,10 +1048,10 @@ export default function AdminPage() {
                 key={t.key}
                 type="button"
                 onClick={() => setTab(t.key)}
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2.5 text-[12.5px] font-bold transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl px-4 py-2.5 text-[12.5px] font-bold transition-all duration-200 ${
                   active
-                    ? 'bg-primary text-white shadow-[0_12px_24px_-16px_rgba(224,69,80,0.95)]'
-                    : 'border border-black/[0.08] bg-white text-[#5B5150] hover:border-primary/30 hover:text-primary'
+                    ? 'border border-white/25 bg-gradient-to-r from-[#800020] to-[#b91c1c] text-white shadow-lg shadow-red-950/50'
+                    : 'border border-white/20 bg-white/10 text-white/75 backdrop-blur-md hover:border-white/35 hover:bg-white/15 hover:text-white'
                 }`}
               >
                 <Icon size={15} />
@@ -904,49 +1059,92 @@ export default function AdminPage() {
               </button>
             );
           })}
-        </div>
+        </nav>
 
         {/* Tab Content */}
         <div className="mt-5">
           {/* 1. COMPREHENSIVE DASHBOARD */}
           {tab === 'dashboard' && (
             <div className="space-y-5">
-              {/* KPI Grid */}
-              <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
-                <div className="rounded-3xl border border-black/[0.06] bg-white p-4">
-                  <p className="text-[11px] font-bold text-[#9C8A88]">إجمالي المبيعات</p>
-                  <p className="font-display mt-1.5 text-lg font-extrabold text-primary tabular-nums">
+              {/* 4-Column Responsive KPI Stats Grid */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {/* Total Sales */}
+                <div className={`relative overflow-hidden bg-gradient-to-br from-[#800020]/35 via-white/10 to-[#450a0a]/45 p-5 ${GLASS_CARD_HOVER}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/25 bg-[#800020]/50 text-white">
+                      <Wallet size={20} />
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-[11px] font-extrabold text-white tabular-nums">
+                      <TrendingUp size={12} />
+                      <span>{dashboardStats.activeOrdersPct}% فعّال</span>
+                    </span>
+                  </div>
+                  <p className="mt-4 text-[12px] font-bold text-white/75">إجمالي المبيعات</p>
+                  <p className="font-display mt-1 text-2xl font-extrabold text-white tabular-nums">
                     {money(dashboardStats.totalRevenue)}
                   </p>
+                  <p className="mt-1.5 text-[11px] font-medium text-white/70 tabular-nums">
+                    متوسط الطلب: <span className="font-bold text-white">{money(dashboardStats.avgOrder)}</span>
+                  </p>
                 </div>
-                <div className="rounded-3xl border border-black/[0.06] bg-white p-4">
-                  <p className="text-[11px] font-bold text-[#9C8A88]">إجمالي الطلبات</p>
-                  <p className="font-display mt-1.5 text-2xl font-extrabold text-[#1a1818] tabular-nums">
+
+                {/* Total Orders */}
+                <div className={`relative overflow-hidden bg-gradient-to-br from-[#991b1b]/30 via-white/10 to-[#450a0a]/45 p-5 ${GLASS_CARD_HOVER}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/25 bg-[#991b1b]/50 text-white">
+                      <Package size={20} />
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-[11px] font-extrabold text-white tabular-nums">
+                      <span>{dashboardStats.completedOrdersPct}% مكتمل</span>
+                    </span>
+                  </div>
+                  <p className="mt-4 text-[12px] font-bold text-white/75">إجمالي الطلبات</p>
+                  <p className="font-display mt-1 text-2xl font-extrabold text-white tabular-nums">
                     {orders.length}
                   </p>
-                </div>
-                <div className="rounded-3xl border border-black/[0.06] bg-white p-4">
-                  <p className="text-[11px] font-bold text-[#9C8A88]">طلبات قيد التنفيذ</p>
-                  <p className="font-display mt-1.5 text-2xl font-extrabold text-amber-600 tabular-nums">
-                    {dashboardStats.pendingCount}
+                  <p className="mt-1.5 text-[11px] font-medium text-white/70 tabular-nums">
+                    قيد التنفيذ: <span className="font-bold text-red-200">{dashboardStats.pendingCount}</span> طلب
                   </p>
                 </div>
-                <div className="rounded-3xl border border-black/[0.06] bg-white p-4">
-                  <p className="text-[11px] font-bold text-[#9C8A88]">متوسط قيمة الطلب</p>
-                  <p className="font-display mt-1.5 text-lg font-extrabold text-[#1a1818] tabular-nums">
-                    {money(dashboardStats.avgOrder)}
-                  </p>
-                </div>
-                <div className="rounded-3xl border border-black/[0.06] bg-white p-4">
-                  <p className="text-[11px] font-bold text-[#9C8A88]">المنتجات</p>
-                  <p className="font-display mt-1.5 text-2xl font-extrabold text-[#1a1818] tabular-nums">
+
+                {/* Active Products */}
+                <div className={`relative overflow-hidden bg-gradient-to-br from-[#800020]/35 via-white/10 to-[#450a0a]/45 p-5 ${GLASS_CARD_HOVER}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/25 bg-[#800020]/50 text-white">
+                      <ShoppingBag size={20} />
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-[11px] font-extrabold text-white tabular-nums">
+                      <span>{dashboardStats.discountedPct}% عروض</span>
+                    </span>
+                  </div>
+                  <p className="mt-4 text-[12px] font-bold text-white/75">المنتجات النشطة</p>
+                  <p className="font-display mt-1 text-2xl font-extrabold text-white tabular-nums">
                     {products.length}
                   </p>
+                  <p className="mt-1.5 text-[11px] font-medium text-white/70 tabular-nums">
+                    بخصم نشط: <span className="font-bold text-white">{dashboardStats.discountedProductsCount}</span> منتج
+                  </p>
                 </div>
-                <div className="rounded-3xl border border-black/[0.06] bg-white p-4">
-                  <p className="text-[11px] font-bold text-[#9C8A88]">الأقسام والمديرون</p>
-                  <p className="font-display mt-1.5 text-2xl font-extrabold text-[#1a1818] tabular-nums">
-                    {categories.length} <span className="text-[12px] font-bold text-[#9C8A88]">/ {managers.length}</span>
+
+                {/* Categories / Customers */}
+                <div className={`relative overflow-hidden bg-gradient-to-br from-[#991b1b]/30 via-white/10 to-[#450a0a]/45 p-5 ${GLASS_CARD_HOVER}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/25 bg-[#991b1b]/50 text-white">
+                      <Users size={20} />
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-[11px] font-extrabold text-white tabular-nums">
+                      <span>{dashboardStats.rootCategoriesCount} رئيسي</span>
+                    </span>
+                  </div>
+                  <p className="mt-4 text-[12px] font-bold text-white/75">التصنيفات والعملاء</p>
+                  <p className="font-display mt-1 text-2xl font-extrabold text-white tabular-nums">
+                    {categories.length}{' '}
+                    <span className="text-[13px] font-bold text-white/75">
+                      / {dashboardStats.uniqueCustomersCount} عميل
+                    </span>
+                  </p>
+                  <p className="mt-1.5 text-[11px] font-medium text-white/70 tabular-nums">
+                    المديرون: <span className="font-bold text-white">{managers.length + credentialManagers.length}</span>
                   </p>
                 </div>
               </div>
@@ -959,7 +1157,7 @@ export default function AdminPage() {
                     setTab('products');
                     openNewProduct();
                   }}
-                  className="flex items-center justify-center gap-2 rounded-2xl border border-primary/25 bg-white p-3.5 text-[12.5px] font-extrabold text-primary transition hover:bg-primary hover:text-white"
+                  className={`h-12 px-4 text-[12.5px] ${GLASS_BTN_CRIMSON}`}
                 >
                   <Plus size={16} />
                   <span>إضافة منتج جديد</span>
@@ -967,48 +1165,56 @@ export default function AdminPage() {
                 <button
                   type="button"
                   onClick={() => setTab('categories')}
-                  className="flex items-center justify-center gap-2 rounded-2xl border border-black/[0.08] bg-white p-3.5 text-[12.5px] font-bold text-[#1a1818] transition hover:border-primary/30 hover:text-primary"
+                  className={`flex h-12 items-center justify-center gap-2 px-4 text-[12.5px] font-bold text-white ${GLASS_CARD_HOVER}`}
                 >
-                  <LayoutGrid size={16} />
+                  <LayoutGrid size={16} className="text-red-300" />
                   <span>صور وتصنيفات الأقسام</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setTab('offers')}
-                  className="flex items-center justify-center gap-2 rounded-2xl border border-black/[0.08] bg-white p-3.5 text-[12.5px] font-bold text-[#1a1818] transition hover:border-primary/30 hover:text-primary"
+                  className={`flex h-12 items-center justify-center gap-2 px-4 text-[12.5px] font-bold text-white ${GLASS_CARD_HOVER}`}
                 >
-                  <Megaphone size={16} />
+                  <Megaphone size={16} className="text-red-300" />
                   <span>عروض البانر والخصومات</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setTab('content')}
-                  className="flex items-center justify-center gap-2 rounded-2xl border border-black/[0.08] bg-white p-3.5 text-[12.5px] font-bold text-[#1a1818] transition hover:border-primary/30 hover:text-primary"
+                  className={`flex h-12 items-center justify-center gap-2 px-4 text-[12.5px] font-bold text-white ${GLASS_CARD_HOVER}`}
                 >
-                  <ImageIcon size={16} />
+                  <ImageIcon size={16} className="text-red-300" />
                   <span>صور الخلفية والنصوص</span>
                 </button>
               </div>
 
               {/* Order Status Breakdown + Top Rated */}
               <div className="grid gap-5 lg:grid-cols-2">
-                <div className="rounded-3xl border border-black/[0.06] bg-white p-5">
-                  <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">توزيع حالات الطلبات</h2>
-                  <div className="mt-4 space-y-3">
+                <div className={`p-5 ${GLASS_CARD}`}>
+                  <h2 className="font-display text-[15px] font-extrabold text-white">توزيع حالات الطلبات</h2>
+                  <div className="mt-4 space-y-3.5">
                     {ORDER_STATUSES.map((st) => {
                       const count = dashboardStats.statusCounts[st];
                       const pct = orders.length ? Math.round((count / orders.length) * 100) : 0;
+                      const barClass =
+                        st === 'done'
+                          ? 'bg-gradient-to-r from-white to-red-200'
+                          : st === 'cancelled'
+                            ? 'bg-white/30'
+                            : st === 'preparing'
+                              ? 'bg-gradient-to-r from-red-400 to-amber-300'
+                              : 'bg-gradient-to-r from-[#800020] to-[#dc2626]';
                       return (
-                        <div key={st} className="space-y-1">
+                        <div key={st} className="space-y-1.5">
                           <div className="flex items-center justify-between text-[12px]">
-                            <span className="font-bold text-[#5B5150]">{ORDER_STATUS_LABELS[st]}</span>
-                            <span className="font-extrabold text-[#1a1818] tabular-nums">
+                            <span className="font-bold text-white/75">{ORDER_STATUS_LABELS[st]}</span>
+                            <span className="font-extrabold text-white tabular-nums">
                               {count} ({pct}%)
                             </span>
                           </div>
-                          <div className="h-2 overflow-hidden rounded-full bg-[#F6EDEC]">
+                          <div className="h-2 overflow-hidden rounded-full bg-white/10">
                             <div
-                              className="h-full rounded-full bg-primary transition-all"
+                              className={`h-full rounded-full transition-all duration-300 ${barClass}`}
                               style={{ width: `${pct}%` }}
                             />
                           </div>
@@ -1018,32 +1224,36 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                <div className="rounded-3xl border border-black/[0.06] bg-white p-5">
+                <div className={`p-5 ${GLASS_CARD}`}>
                   <div className="flex items-center justify-between">
-                    <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">
+                    <h2 className="font-display text-[15px] font-extrabold text-white">
                       المنتجات الأعلى تقييمًا
                     </h2>
                     <button
                       type="button"
                       onClick={() => setTab('products')}
-                      className="text-[12px] font-bold text-primary hover:underline"
+                      className="text-[12px] font-bold text-red-200 transition hover:text-white hover:underline"
                     >
                       تقييم وتعديل المنتجات
                     </button>
                   </div>
-                  <div className="mt-3 divide-y divide-black/[0.05]">
+                  <div className="mt-3 divide-y divide-white/15">
                     {dashboardStats.topRatedProducts.map((p) => (
                       <div key={p.id} className="flex items-center gap-3 py-2.5">
-                        <ProductImage src={p.image} alt={p.name} className="h-11 w-11 shrink-0 rounded-xl" />
+                        <ProductImage
+                          src={p.image}
+                          alt={p.name}
+                          className="h-11 w-11 shrink-0 rounded-xl ring-1 ring-white/20"
+                        />
                         <div className="min-w-0 flex-1">
-                          <p className="truncate font-display text-[13px] font-extrabold text-[#1a1818]">
+                          <p className="truncate font-display text-[13px] font-extrabold text-white">
                             {p.name}
                           </p>
-                          <p className="text-[11px] font-bold text-[#9C8A88]">{money(p.price)}</p>
+                          <p className="text-[11px] font-bold text-white/85 tabular-nums">{money(p.price)}</p>
                         </div>
                         <div className="text-left">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
-                            <Star size={11} className="fill-[#F4B740] text-[#F4B740]" />
+                          <span className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-[#800020]/50 px-2.5 py-0.5 text-[11px] font-extrabold text-white tabular-nums">
+                            <Star size={11} className="fill-amber-300 text-amber-300" />
                             {Number(p.ownerRating || p.rating || 0).toFixed(1)}
                           </span>
                         </div>
@@ -1054,32 +1264,32 @@ export default function AdminPage() {
               </div>
 
               {/* Recent Orders */}
-              <div className="rounded-3xl border border-black/[0.06] bg-white p-5">
+              <div className={`p-5 ${GLASS_CARD}`}>
                 <div className="flex items-center justify-between">
-                  <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">أحدث الطلبات</h2>
+                  <h2 className="font-display text-[15px] font-extrabold text-white">أحدث الطلبات</h2>
                   <button
                     type="button"
                     onClick={() => setTab('orders')}
-                    className="text-[12px] font-bold text-primary hover:underline"
+                    className="text-[12px] font-bold text-red-200 transition hover:text-white hover:underline"
                   >
                     عرض وإدارة كل الطلبات
                   </button>
                 </div>
                 {orders.length === 0 ? (
-                  <p className="mt-4 text-[12.5px] font-medium text-[#9C8A88]">
+                  <p className="mt-4 text-[12.5px] font-medium text-white/75">
                     لم يتم تسجيل طلبات بعد. عند إتمام أي طلب سيظهر هنا فورًا.
                   </p>
                 ) : (
-                  <div className="mt-3 divide-y divide-black/[0.05]">
+                  <div className="mt-3 divide-y divide-white/15">
                     {orders.slice(0, 6).map((o) => (
-                      <div key={o.id} className="space-y-2 py-3 text-[12.5px]">
+                      <div key={o.id} className="space-y-2 rounded-xl px-2 py-3 text-[12.5px] transition hover:bg-white/[0.05]">
                         <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <span className="font-display font-extrabold text-[#1a1818]" dir="ltr">
+                          <div className="flex items-center gap-2">
+                            <span className="font-display font-extrabold text-white tabular-nums" dir="ltr">
                               {o.orderNo}
                             </span>
-                            <span className="mx-2 text-[#B4A2A0]">·</span>
-                            <span className="font-bold text-[#5B5150]">{o.customer.name}</span>
+                            <span className="text-white/30">·</span>
+                            <span className="font-bold text-white/85">{o.customer.name}</span>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
                             <select
@@ -1088,7 +1298,7 @@ export default function AdminPage() {
                                 updateOrder(o.id, { status: e.target.value as OrderStatus });
                                 notify('تم تحديث حالة الطلب');
                               }}
-                              className="rounded-xl border border-black/10 bg-[#FBF6F5] px-2.5 py-1 text-[11.5px] font-bold text-[#1a1818]"
+                              className={GLASS_SELECT_COMPACT}
                             >
                               {ORDER_STATUSES.map((st) => (
                                 <option key={st} value={st}>
@@ -1096,8 +1306,8 @@ export default function AdminPage() {
                                 </option>
                               ))}
                             </select>
-                            <OrderStatusBadge status={o.status} />
-                            <span className="font-extrabold text-primary tabular-nums">{money(o.total)}</span>
+                            <AdminOrderStatusBadge status={o.status} />
+                            <span className="font-extrabold text-white tabular-nums">{money(o.total)}</span>
                             {o.status !== 'cancelled' && (
                               <button
                                 type="button"
@@ -1106,7 +1316,7 @@ export default function AdminPage() {
                                   setConfirmCancelOrderId(confirmCancelOrderId === `dash-${o.id}` ? null : `dash-${o.id}`);
                                 }}
                                 title="إلغاء الطلب"
-                                className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+                                className="inline-flex items-center gap-1 rounded-xl border border-amber-400/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition hover:bg-amber-500/20"
                               >
                                 <Ban size={12} />
                                 <span>إلغاء</span>
@@ -1120,7 +1330,7 @@ export default function AdminPage() {
                                   setConfirmDeleteOrderId(confirmDeleteOrderId === `dash-${o.id}` ? null : `dash-${o.id}`);
                                 }}
                                 title="حذف الطلب نهائيًا"
-                                className="inline-flex items-center gap-1 rounded-xl border border-primary/25 bg-primary/5 px-2.5 py-1 text-[11px] font-bold text-primary hover:bg-primary hover:text-white"
+                                className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-bold text-rose-300 transition hover:bg-rose-500/25 hover:text-white"
                               >
                                 <Trash2 size={12} />
                                 <span>حذف</span>
@@ -1130,8 +1340,8 @@ export default function AdminPage() {
                         </div>
 
                         {confirmCancelOrderId === `dash-${o.id}` && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11.5px]">
-                            <span className="font-bold text-amber-800">تأكيد إلغاء الطلب {o.orderNo}؟</span>
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11.5px]">
+                            <span className="font-bold text-amber-200">تأكيد إلغاء الطلب {o.orderNo}؟</span>
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
@@ -1146,14 +1356,14 @@ export default function AdminPage() {
                                     setOrderActionBusyId(null);
                                   }
                                 }}
-                                className="rounded-lg bg-amber-600 px-2.5 py-1 font-extrabold text-white disabled:opacity-60"
+                                className="rounded-lg bg-amber-500 px-2.5 py-1 font-extrabold text-slate-950 transition hover:bg-amber-400 disabled:opacity-60"
                               >
                                 نعم، إلغاء
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmCancelOrderId(null)}
-                                className="rounded-lg px-2 py-1 font-bold text-[#5B5150]"
+                                className="rounded-lg px-2 py-1 font-bold text-white/70 hover:bg-white/10"
                               >
                                 تراجع
                               </button>
@@ -1162,8 +1372,8 @@ export default function AdminPage() {
                         )}
 
                         {isOwner && confirmDeleteOrderId === `dash-${o.id}` && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-[11.5px]">
-                            <span className="font-bold text-primary">حذف الطلب {o.orderNo} نهائيًا من السجلات؟</span>
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-[11.5px]">
+                            <span className="font-bold text-rose-200">حذف الطلب {o.orderNo} نهائيًا من السجلات؟</span>
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
@@ -1179,14 +1389,14 @@ export default function AdminPage() {
                                     setOrderActionBusyId(null);
                                   }
                                 }}
-                                className="rounded-lg bg-primary px-2.5 py-1 font-extrabold text-white disabled:opacity-60"
+                                className="rounded-lg bg-rose-500 px-2.5 py-1 font-extrabold text-white transition hover:bg-rose-400 disabled:opacity-60"
                               >
                                 نعم، حذف
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteOrderId(null)}
-                                className="rounded-lg px-2 py-1 font-bold text-[#5B5150]"
+                                className="rounded-lg px-2 py-1 font-bold text-white/70 hover:bg-white/10"
                               >
                                 تراجع
                               </button>
@@ -1197,48 +1407,87 @@ export default function AdminPage() {
                     ))}
                   </div>
                 )}
-                </div>
               </div>
+            </div>
           )}
 
           {/* 2. PRODUCTS TAB */}
           {tab === 'products' && (
             <div className="space-y-4">
-              <div className="rounded-3xl border border-black/[0.06] bg-white p-5">
+              <div className={`p-5 ${GLASS_CARD}`}>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">
+                    <h2 className="font-display text-[15px] font-extrabold text-white">
                       المنتجات ({products.length})
                     </h2>
-                    <p className="mt-0.5 text-[11.5px] font-medium text-[#9C8A88]">
-                      أضف صورًا متعددة لكل منتج، عدّل الأسعار والمواصفات، واضبط تقييم المالك بالنجوم
+                    <p className="mt-0.5 text-[11.5px] font-medium text-white/75">
+                      اسحب المنتجات من أيقونة الترتيب أو استخدم الأسهم لتغيير ترتيب ظهورها في المتجر ثم اضغط حفظ الترتيب
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={openNewProduct}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-2xl bg-primary px-4 text-[12.5px] font-extrabold text-white transition hover:bg-primary-hover"
-                  >
-                    <Plus size={16} />
-                    <span>منتج جديد</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!orderDirty || savingOrder}
+                      onClick={handleSaveProductsOrder}
+                      className={`h-10 px-4 text-[12.5px] ${
+                        orderDirty
+                          ? `${GLASS_BTN_CRIMSON} ring-2 ring-white/40`
+                          : `${GLASS_BTN_GHOST} opacity-60 disabled:cursor-not-allowed`
+                      }`}
+                    >
+                      <Save size={15} />
+                      <span>
+                        {savingOrder
+                          ? 'جارٍ حفظ الترتيب...'
+                          : orderDirty
+                            ? 'حفظ الترتيب *'
+                            : 'حفظ الترتيب'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openNewProduct}
+                      className={`h-10 px-4 text-[12.5px] ${GLASS_BTN_CRIMSON}`}
+                    >
+                      <Plus size={16} />
+                      <span>منتج جديد</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                  <label className="flex flex-1 items-center gap-2 rounded-2xl bg-[#F7F2F1] px-3 py-2.5">
-                    <Search size={15} className="text-[#B4A2A0]" />
+                {orderDirty && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#dc2626]/40 bg-[#800020]/35 px-3.5 py-2 text-[12px]">
+                    <span className="font-bold text-white">
+                      تم تعديل ترتيب المنتجات محليًا — اضغط «حفظ الترتيب» لتطبيقه فورًا على واجهة المتجر.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOrderedProductsDraft(products);
+                        setOrderDirty(false);
+                      }}
+                      className="rounded-xl border border-white/25 bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-white/20"
+                    >
+                      التراجع عن التعديلات
+                    </button>
+                  </div>
+                )}
+
+                <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
+                  <label className="flex flex-1 items-center gap-2 rounded-2xl border border-white/20 bg-white/10 px-3.5 py-2.5 transition focus-within:border-[#dc2626] focus-within:bg-white/15">
+                    <Search size={15} className="text-white/60" />
                     <input
                       value={prodSearch}
                       onChange={(e) => setProdSearch(e.target.value)}
                       placeholder="ابحث بالاسم أو الكود…"
-                      className="w-full bg-transparent text-[12.5px] font-medium text-[#1a1818] placeholder:text-[#B4A2A0] focus:outline-none"
+                      className="w-full bg-transparent text-[12.5px] font-medium text-white placeholder:text-white/50 focus:outline-none"
                     />
                   </label>
 
                   <select
                     value={prodCatFilter}
                     onChange={(e) => setProdCatFilter(e.target.value)}
-                    className="rounded-2xl border border-black/[0.08] bg-white px-3 py-2.5 text-[12px] font-bold text-[#5B5150] focus:outline-none"
+                    className={GLASS_SELECT}
                   >
                     <option value="all">كل التصنيفات</option>
                     {categoryOptions.map((c) => (
@@ -1249,87 +1498,205 @@ export default function AdminPage() {
                   </select>
                 </div>
 
-                <div className="mt-4 divide-y divide-black/[0.05]">
-                  {filteredProducts.map((p) => (
-                    <div key={p.id} className="flex flex-wrap items-center gap-3 py-3">
-                      <div className="relative shrink-0">
-                        <ProductImage src={p.image} alt={p.name} className="h-14 w-14 rounded-2xl" />
-                        <label
-                          title="رفع صورة سريعة للمنتج"
-                          className="absolute -bottom-1 -left-1 grid h-6 w-6 cursor-pointer place-items-center rounded-full bg-primary text-white shadow transition hover:scale-105"
-                        >
-                          <Upload size={11} />
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={(e) => handleQuickProductImageUpload(p, e)}
-                            className="hidden"
-                          />
-                        </label>
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-display text-[13.5px] font-extrabold text-[#1a1818]">
-                          {p.name}
-                        </p>
-                        <p className="mt-0.5 text-[11px] font-medium text-[#9C8A88]">
-                          {catLabel(p.category)} · <span dir="ltr">{p.sku}</span> · {(p.images?.length || (p.image ? 1 : 0))} صورة
-                        </p>
-                        <div className="mt-1 flex items-center gap-2">
-                          <span className="text-[10.5px] font-bold text-[#8C7A78]">تقييم المالك:</span>
-                          <OwnerStarPicker
-                            value={Number(p.ownerRating || 0)}
-                            onChange={async (nextRating) => {
-                              try {
-                                await upsertProduct({ ...p, ownerRating: nextRating });
-                                notify(`تم تحديث تقييم المالك (${nextRating}/5)`);
-                              } catch (err) {
-                                notify(formatAppwriteUiError(err, 'تعذّر تحديث التقييم'));
+                <div className="mt-4 space-y-2">
+                  {filteredProducts.map((p, filteredIdx) => {
+                    const globalIdx = orderedProductsDraft.findIndex((item) => item.id === p.id);
+                    const isDragged = draggedProdId === p.id;
+                    const isDragTarget = dragOverProdId === p.id && draggedProdId !== p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        data-product-reorder-id={p.id}
+                        draggable
+                        onDragStart={(e) => {
+                          setDraggedProdId(p.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', p.id);
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (draggedProdId && draggedProdId !== p.id) {
+                            setDragOverProdId(p.id);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const srcId = draggedProdId || e.dataTransfer.getData('text/plain');
+                          if (srcId && srcId !== p.id) {
+                            moveProductById(srcId, p.id);
+                          }
+                          setDraggedProdId(null);
+                          setDragOverProdId(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedProdId(null);
+                          setDragOverProdId(null);
+                        }}
+                        className={`flex flex-wrap items-center gap-2.5 rounded-2xl border px-3 py-3 transition-all duration-200 sm:gap-3 ${
+                          isDragged
+                            ? 'scale-[0.99] border-[#dc2626] bg-[#800020]/35 opacity-80 shadow-lg shadow-red-950/60'
+                            : isDragTarget
+                              ? 'border-white/60 bg-white/20 ring-1 ring-white/40'
+                              : 'border-white/15 bg-white/[0.06] hover:border-white/25 hover:bg-white/10'
+                        }`}
+                      >
+                        {/* Drag Handle (Desktop + Mobile Touch) & Step Arrows */}
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="اسحب لإعادة ترتيب المنتج"
+                            title="اسحب لأعلى أو لأسفل لإعادة الترتيب"
+                            onTouchStart={() => {
+                              touchDraggedIdRef.current = p.id;
+                              setDraggedProdId(p.id);
+                              setDragOverProdId(p.id);
+                            }}
+                            onTouchMove={(e) => {
+                              const activeId = touchDraggedIdRef.current;
+                              if (!activeId) return;
+                              const touch = e.touches[0];
+                              if (!touch) return;
+                              if (touch.clientY < 85) {
+                                window.scrollBy(0, -10);
+                              } else if (touch.clientY > window.innerHeight - 85) {
+                                window.scrollBy(0, 10);
+                              }
+                              const hit = document
+                                .elementFromPoint(touch.clientX, touch.clientY)
+                                ?.closest('[data-product-reorder-id]') as HTMLElement | null;
+                              const targetId = hit?.getAttribute('data-product-reorder-id');
+                              if (targetId && targetId !== activeId) {
+                                moveProductById(activeId, targetId);
+                                setDragOverProdId(targetId);
                               }
                             }}
-                            size={13}
+                            onTouchEnd={() => {
+                              touchDraggedIdRef.current = null;
+                              setDraggedProdId(null);
+                              setDragOverProdId(null);
+                            }}
+                            onTouchCancel={() => {
+                              touchDraggedIdRef.current = null;
+                              setDraggedProdId(null);
+                              setDragOverProdId(null);
+                            }}
+                            className="touch-none select-none grid h-9 w-8 cursor-grab place-items-center rounded-xl border border-white/15 bg-white/10 text-white/80 transition hover:border-white/35 hover:bg-[#800020]/50 hover:text-white active:cursor-grabbing"
+                          >
+                            <GripVertical size={16} />
+                          </button>
+
+                          <div className="flex flex-col gap-0.5">
+                            <button
+                              type="button"
+                              disabled={filteredIdx === 0}
+                              onClick={() => stepProductOrder(p.id, -1)}
+                              aria-label="تحريك المنتج لأعلى"
+                              title="تحريك لأعلى"
+                              className="grid h-4 w-6 place-items-center rounded border border-white/15 bg-white/10 text-white/80 transition hover:bg-[#800020]/70 hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowUp size={10} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={filteredIdx === filteredProducts.length - 1}
+                              onClick={() => stepProductOrder(p.id, 1)}
+                              aria-label="تحريك المنتج لأسفل"
+                              title="تحريك لأسفل"
+                              className="grid h-4 w-6 place-items-center rounded border border-white/15 bg-white/10 text-white/80 transition hover:bg-[#800020]/70 hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowDown size={10} />
+                            </button>
+                          </div>
+
+                          <span className="hidden min-w-[28px] text-center text-[11px] font-extrabold text-white/60 tabular-nums sm:inline-block">
+                            #{(globalIdx >= 0 ? globalIdx : filteredIdx) + 1}
+                          </span>
+                        </div>
+
+                        <div className="relative shrink-0">
+                          <ProductImage
+                            src={p.image}
+                            alt={p.name}
+                            className="h-14 w-14 rounded-2xl ring-1 ring-white/20"
                           />
+                          <label
+                            title="رفع صورة سريعة للمنتج"
+                            className="absolute -bottom-1 -left-1 grid h-6 w-6 cursor-pointer place-items-center rounded-full bg-gradient-to-r from-[#800020] to-[#dc2626] text-white shadow-md transition hover:scale-105"
+                          >
+                            <Upload size={11} />
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => handleQuickProductImageUpload(p, e)}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-display text-[13.5px] font-extrabold text-white">
+                            {p.name}
+                          </p>
+                          <p className="mt-0.5 text-[11px] font-medium text-white/75">
+                            {catLabel(p.category)} · <span dir="ltr">{p.sku}</span> · {(p.images?.length || (p.image ? 1 : 0))} صورة
+                          </p>
+                          <div className="mt-1 flex items-center gap-2">
+                            <span className="text-[10.5px] font-bold text-white/65">تقييم المالك:</span>
+                            <OwnerStarPicker
+                              value={Number(p.ownerRating || 0)}
+                              onChange={async (nextRating) => {
+                                try {
+                                  await upsertProduct({ ...p, ownerRating: nextRating });
+                                  notify(`تم تحديث تقييم المالك (${nextRating}/5)`);
+                                } catch (err) {
+                                  notify(formatAppwriteUiError(err, 'تعذّر تحديث التقييم'));
+                                }
+                              }}
+                              size={13}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 text-left">
+                          <p className="font-display text-[13.5px] font-extrabold text-white tabular-nums">
+                            {money(p.price)}
+                          </p>
+                          {p.oldPrice ? (
+                            <p className="text-[10.5px] text-white/50 line-through tabular-nums">
+                              {money(p.oldPrice)}
+                            </p>
+                          ) : null}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditProduct(p)}
+                            aria-label="تعديل المنتج"
+                            className="grid h-9 w-9 place-items-center rounded-xl border border-white/20 bg-white/10 text-white/85 transition hover:border-white/40 hover:bg-[#800020]/60 hover:text-white"
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await deleteProduct(p.id);
+                                notify('تم حذف المنتج');
+                              } catch (err) {
+                                notify(formatAppwriteUiError(err, 'تعذّر حذف المنتج'));
+                              }
+                            }}
+                            aria-label="حذف المنتج"
+                            className="grid h-9 w-9 place-items-center rounded-xl border border-white/20 bg-white/10 text-white/75 transition hover:border-red-400/50 hover:bg-[#b91c1c]/60 hover:text-white"
+                          >
+                            <Trash2 size={15} />
+                          </button>
                         </div>
                       </div>
-
-                      <div className="shrink-0 text-left">
-                        <p className="font-display text-[13.5px] font-extrabold text-primary tabular-nums">
-                          {money(p.price)}
-                        </p>
-                        {p.oldPrice ? (
-                          <p className="text-[10.5px] text-[#C0AEAC] line-through tabular-nums">
-                            {money(p.oldPrice)}
-                          </p>
-                        ) : null}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditProduct(p)}
-                          aria-label="تعديل المنتج"
-                          className="grid h-9 w-9 place-items-center rounded-xl text-[#5B5150] hover:bg-black/[0.05]"
-                        >
-                          <Pencil size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await deleteProduct(p.id);
-                              notify('تم حذف المنتج');
-                            } catch (err) {
-                              notify(formatAppwriteUiError(err, 'تعذّر حذف المنتج'));
-                            }
-                          }}
-                          aria-label="حذف المنتج"
-                          className="grid h-9 w-9 place-items-center rounded-xl text-[#B4A2A0] hover:bg-primary/10 hover:text-primary"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -1337,13 +1704,13 @@ export default function AdminPage() {
 
           {/* 3. CATEGORIES TAB */}
           {tab === 'categories' && (
-            <div className="rounded-3xl border border-black/[0.06] bg-white p-5">
+            <div className={`p-5 ${GLASS_CARD}`}>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">
+                  <h2 className="font-display text-[15px] font-extrabold text-white">
                     التصنيفات ({categories.length})
                   </h2>
-                  <p className="mt-0.5 text-[11.5px] font-medium text-[#9C8A88]">
+                  <p className="mt-0.5 text-[11.5px] font-medium text-white/75">
                     أضف وعدّل الأقسام الرئيسية والفرعية وارفع صورًا مخصصة لكل قسم
                   </p>
                 </div>
@@ -1361,36 +1728,40 @@ export default function AdminPage() {
                       parent: '',
                     })
                   }
-                  className="inline-flex h-10 items-center gap-1.5 rounded-2xl bg-primary px-4 text-[12.5px] font-extrabold text-white"
+                  className={`h-10 px-4 text-[12.5px] ${GLASS_BTN_CRIMSON}`}
                 >
                   <Plus size={16} />
                   <span>تصنيف جديد</span>
                 </button>
               </div>
 
-              <div className="mt-4 divide-y divide-black/[0.05]">
+              <div className="mt-4 divide-y divide-white/15">
                 {categories.map((cat) => (
-                  <div key={cat.key} className="flex items-center justify-between gap-3 py-3">
+                  <div
+                    key={cat.key}
+                    className="flex items-center justify-between gap-3 rounded-xl px-2 py-3 transition hover:bg-white/[0.06]"
+                  >
                     <div className="flex items-center gap-3">
-                      <span className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl bg-primary/10 text-primary ring-1 ring-black/[0.06]">
+                      <span className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl border border-white/25 bg-[#800020]/45 text-white">
                         <CategoryIcon category={cat} size={20} />
                       </span>
                       <div>
-                        <p className="font-display text-[13.5px] font-extrabold text-[#1a1818]">
+                        <p className="font-display text-[13.5px] font-extrabold text-white">
                           {cat.parent ? `— ${cat.label}` : cat.label}
                         </p>
-                        <p className="mt-0.5 text-[11px] font-medium text-[#9C8A88]">
-                          {cat.parent ? `قسم فرعي داخل: ${catLabel(cat.parent)}` : 'قسم رئيسي'} · ترتيب: {cat.order}
+                        <p className="mt-0.5 text-[11px] font-medium text-white/75">
+                          {cat.parent ? `قسم فرعي داخل: ${catLabel(cat.parent)}` : 'قسم رئيسي'} · ترتيب:{' '}
+                          <span className="tabular-nums">{cat.order}</span>
                           {cat.iconImage ? ' · صورة مخصصة مرفوعة' : ''}
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => setEditingCategory({ ...cat })}
                         aria-label="تعديل التصنيف"
-                        className="grid h-9 w-9 place-items-center rounded-xl text-[#5B5150] hover:bg-black/[0.05]"
+                        className="grid h-9 w-9 place-items-center rounded-xl border border-white/20 bg-white/10 text-white/85 transition hover:border-white/40 hover:bg-[#800020]/60 hover:text-white"
                       >
                         <Pencil size={15} />
                       </button>
@@ -1405,7 +1776,7 @@ export default function AdminPage() {
                           }
                         }}
                         aria-label="حذف التصنيف"
-                        className="grid h-9 w-9 place-items-center rounded-xl text-[#B4A2A0] hover:bg-primary/10 hover:text-primary"
+                        className="grid h-9 w-9 place-items-center rounded-xl border border-white/20 bg-white/10 text-white/75 transition hover:border-red-400/50 hover:bg-[#b91c1c]/60 hover:text-white"
                       >
                         <Trash2 size={15} />
                       </button>
@@ -1418,13 +1789,13 @@ export default function AdminPage() {
 
           {/* 4. ORDERS TAB */}
           {tab === 'orders' && (
-            <div className="rounded-3xl border border-black/[0.06] bg-white p-5">
+            <div className={`p-5 ${GLASS_CARD}`}>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">
+                  <h2 className="font-display text-[15px] font-extrabold text-white">
                     الطلبات ({orders.length})
                   </h2>
-                  <p className="mt-0.5 text-[11.5px] font-medium text-[#9C8A88]">
+                  <p className="mt-0.5 text-[11.5px] font-medium text-white/60">
                     إدارة حالة الطلبات وتأكيد التحويلات (تظهر التحديثات فورًا في صفحة تتبع الطلبات للعملاء)
                   </p>
                 </div>
@@ -1433,12 +1804,12 @@ export default function AdminPage() {
                     value={orderSearch}
                     onChange={(e) => setOrderSearch(e.target.value)}
                     placeholder="ابحث برقم الطلب أو العميل..."
-                    className="rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12px] font-medium focus:outline-none"
+                    className={`${GLASS_INPUT_COMPACT} rounded-2xl px-3.5 py-2`}
                   />
                   <select
                     value={orderStatusFilter}
                     onChange={(e) => setOrderStatusFilter(e.target.value)}
-                    className="rounded-2xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-bold text-[#5B5150]"
+                    className={`${GLASS_SELECT} py-2 text-[12px]`}
                   >
                     <option value="all">كل الحالات</option>
                     {ORDER_STATUSES.map((st) => (
@@ -1451,49 +1822,52 @@ export default function AdminPage() {
               </div>
 
               {filteredOrders.length === 0 ? (
-                <p className="mt-6 text-center text-[13px] font-medium text-[#9C8A88]">لا توجد طلبات</p>
+                <p className="mt-6 text-center text-[13px] font-medium text-white/60">لا توجد طلبات</p>
               ) : (
                 <div className="mt-4 space-y-3">
                   {filteredOrders.map((order) => (
-                    <div key={order.id} className="rounded-2xl border border-black/[0.07] bg-[#FBF6F5] p-4">
+                    <div
+                      key={order.id}
+                      className={`p-4 hover:-translate-y-0.5 hover:border-white/20 ${GLASS_SUBCARD}`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="font-display text-[14px] font-extrabold text-[#1a1818]" dir="ltr">
+                        <div className="flex items-center gap-2.5">
+                          <span className="font-display text-[14px] font-extrabold text-white tabular-nums" dir="ltr">
                             {order.orderNo}
                           </span>
-                          <OrderStatusBadge status={order.status} />
+                          <AdminOrderStatusBadge status={order.status} />
                         </div>
-                        <span className="font-display text-[14px] font-extrabold text-primary tabular-nums">
+                        <span className="font-display text-[14px] font-extrabold text-white tabular-nums">
                           {money(order.total)}
                         </span>
                       </div>
 
-                      <div className="mt-2 grid gap-1 text-[12px] text-[#5B5150] sm:grid-cols-2">
+                      <div className="mt-2.5 grid gap-1.5 text-[12px] text-white/70 sm:grid-cols-2">
                         <p>
-                          <strong className="text-[#1a1818]">العميل:</strong> {order.customer.name} (
+                          <strong className="text-white">العميل:</strong> {order.customer.name} (
                           <span dir="ltr">{order.customer.phone}</span>)
                         </p>
                         <p>
-                          <strong className="text-[#1a1818]">العنوان:</strong> {order.customer.city} —{' '}
+                          <strong className="text-white">العنوان:</strong> {order.customer.city} —{' '}
                           {order.customer.address}
                         </p>
                         <p>
-                          <strong className="text-[#1a1818]">الدفع:</strong> {order.paymentLabel}
+                          <strong className="text-white">الدفع:</strong> {order.paymentLabel}
                           {order.paymentRef ? ` (${order.paymentRef})` : ''}
                         </p>
                         <p>
-                          <strong className="text-[#1a1818]">التوصيل:</strong> {order.deliveryLabel}
+                          <strong className="text-white">التوصيل:</strong> {order.deliveryLabel}
                         </p>
                       </div>
 
                       {order.paymentProof && (
-                        <div className="mt-2.5 flex items-center gap-2.5 rounded-xl bg-white p-2">
+                        <div className="mt-2.5 flex items-center gap-2.5 rounded-xl border border-white/10 bg-white/5 p-2">
                           <img
                             src={order.paymentProof}
                             alt="إيصال التحويل"
-                            className="h-12 w-12 rounded-lg object-cover"
+                            className="h-12 w-12 rounded-lg object-cover ring-1 ring-white/15"
                           />
-                          <span className="text-[11.5px] font-bold text-[#5B5150]">صورة إيصال التحويل المرفقة</span>
+                          <span className="text-[11.5px] font-bold text-white/80">صورة إيصال التحويل المرفقة</span>
                         </div>
                       )}
 
@@ -1504,7 +1878,7 @@ export default function AdminPage() {
                             updateOrder(order.id, { status: e.target.value as OrderStatus });
                             notify('تم تحديث حالة الطلب');
                           }}
-                          className="rounded-xl border border-black/10 bg-white px-3 py-1.5 text-[12px] font-bold text-[#1a1818]"
+                          className={GLASS_SELECT_COMPACT}
                         >
                           {ORDER_STATUSES.map((st) => (
                             <option key={st} value={st}>
@@ -1521,8 +1895,8 @@ export default function AdminPage() {
                           }}
                           className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11.5px] font-bold transition ${
                             order.paymentVerified
-                              ? 'bg-[#1F9D6B] text-white'
-                              : 'border border-black/10 bg-white text-[#5B5150]'
+                              ? 'bg-gradient-to-r from-[#800020] to-[#b91c1c] text-white shadow-lg shadow-red-950/50'
+                              : 'border border-white/20 bg-white/10 text-white/80 hover:border-white/40 hover:bg-white/15 hover:text-white'
                           }`}
                         >
                           <Check size={13} />
@@ -1536,7 +1910,7 @@ export default function AdminPage() {
                               setConfirmDeleteOrderId(null);
                               setConfirmCancelOrderId(confirmCancelOrderId === order.id ? null : order.id);
                             }}
-                            className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11.5px] font-extrabold text-amber-800 transition hover:bg-amber-100"
+                            className="inline-flex items-center gap-1 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11.5px] font-extrabold text-amber-300 transition hover:bg-amber-500/20"
                           >
                             <Ban size={13} />
                             <span>إلغاء الطلب</span>
@@ -1550,7 +1924,7 @@ export default function AdminPage() {
                               setConfirmCancelOrderId(null);
                               setConfirmDeleteOrderId(confirmDeleteOrderId === order.id ? null : order.id);
                             }}
-                            className="inline-flex items-center gap-1 rounded-xl border border-primary/25 bg-white px-3 py-1.5 text-[11.5px] font-extrabold text-primary transition hover:bg-primary hover:text-white"
+                            className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11.5px] font-extrabold text-rose-300 transition hover:bg-rose-500/25 hover:text-white"
                           >
                             <Trash2 size={13} />
                             <span>حذف الطلب</span>
@@ -1559,8 +1933,8 @@ export default function AdminPage() {
                       </div>
 
                       {confirmCancelOrderId === order.id && (
-                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[12px]">
-                          <span className="font-bold text-amber-800">
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[12px]">
+                          <span className="font-bold text-amber-200">
                             هل تريد تأكيد إلغاء الطلب {order.orderNo}؟
                           </span>
                           <div className="flex items-center gap-1.5">
@@ -1577,14 +1951,14 @@ export default function AdminPage() {
                                   setOrderActionBusyId(null);
                                 }
                               }}
-                              className="rounded-lg bg-amber-600 px-3 py-1 font-extrabold text-white disabled:opacity-60"
+                              className="rounded-lg bg-amber-500 px-3 py-1 font-extrabold text-slate-950 transition hover:bg-amber-400 disabled:opacity-60"
                             >
                               نعم، إلغاء
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmCancelOrderId(null)}
-                              className="rounded-lg px-2.5 py-1 font-bold text-[#5B5150] hover:bg-black/5"
+                              className="rounded-lg px-2.5 py-1 font-bold text-white/75 hover:bg-white/10"
                             >
                               تراجع
                             </button>
@@ -1593,8 +1967,8 @@ export default function AdminPage() {
                       )}
 
                       {isOwner && confirmDeleteOrderId === order.id && (
-                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-[12px]">
-                          <span className="font-bold text-primary">
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-[12px]">
+                          <span className="font-bold text-rose-200">
                             تأكيد حذف الطلب {order.orderNo} نهائيًا من قاعدة البيانات؟
                           </span>
                           <div className="flex items-center gap-1.5">
@@ -1612,14 +1986,14 @@ export default function AdminPage() {
                                   setOrderActionBusyId(null);
                                 }
                               }}
-                              className="rounded-lg bg-primary px-3 py-1 font-extrabold text-white disabled:opacity-60"
+                              className="rounded-lg bg-rose-500 px-3 py-1 font-extrabold text-white transition hover:bg-rose-400 disabled:opacity-60"
                             >
                               نعم، حذف نهائي
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteOrderId(null)}
-                              className="rounded-lg px-2.5 py-1 font-bold text-[#5B5150] hover:bg-black/5"
+                              className="rounded-lg px-2.5 py-1 font-bold text-white/75 hover:bg-white/10"
                             >
                               تراجع
                             </button>
@@ -1637,13 +2011,13 @@ export default function AdminPage() {
           {tab === 'content' && (
             <div className="space-y-4">
               {/* Emergency Auto-Backup Restore Card */}
-              <div className="rounded-3xl border border-amber-300/60 bg-amber-50/40 p-5">
+              <div className="glass-card rounded-2xl border border-white/20 bg-gradient-to-br from-[#800020]/35 via-white/10 to-[#450a0a]/60 p-5 backdrop-blur-xl shadow-[0_20px_50px_-20px_rgba(0,0,0,0.75)] transition-all duration-300 hover:-translate-y-0.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="font-display text-[14px] font-extrabold text-[#1a1818]">
+                    <h3 className="font-display text-[14px] font-extrabold text-white">
                       استعادة النسخة الاحتياطية التلقائية الأخيرة (الطوارئ)
                     </h3>
-                    <p className="mt-0.5 text-[11.5px] font-medium text-[#7A6C6A]">
+                    <p className="mt-0.5 text-[11.5px] font-medium text-white/75">
                       يتم أخذ نسخة احتياطية مشفرة تلقائيًا في الخلفية مع كل تعديل في المتجر. يمكنك الاستعادة الفورية في حال الطوارئ.
                     </p>
                   </div>
@@ -1671,39 +2045,39 @@ export default function AdminPage() {
                           }
                         }
                       }}
-                      className="inline-flex h-10 items-center gap-1.5 rounded-2xl bg-amber-600 px-4 text-[12.5px] font-extrabold text-white shadow-sm transition hover:bg-amber-700"
+                      className={`${GLASS_BTN_CRIMSON} h-10 px-4 text-[12.5px]`}
                     >
                       <RotateCcw size={15} />
                       <span>استعادة آخر نسخة تلقائية</span>
                     </button>
                   ) : (
-                    <span className="text-[12px] font-bold text-[#9C8A88]">لا توجد نسخ تلقائية محفوظة بعد</span>
+                    <span className="text-[12px] font-bold text-white/60">لا توجد نسخ تلقائية محفوظة بعد</span>
                   )}
                 </div>
               </div>
 
               {/* Background & Brand Images Card */}
-              <div className="rounded-3xl border border-black/[0.06] bg-white p-5">
-                <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">
+              <div className={`${GLASS_CARD} p-5`}>
+                <h2 className="font-display text-[15px] font-extrabold text-white">
                   صور المتجر والخلفية
                 </h2>
-                <p className="mt-0.5 text-[11.5px] font-medium text-[#9C8A88]">
+                <p className="mt-0.5 text-[11.5px] font-medium text-white/60">
                   تعديل شعار المتجر وصورة خلفية البانر الرئيسي بالصفحة الرئيسية
                 </p>
 
                 <div className="mt-4 grid gap-5 md:grid-cols-2">
                   {/* Logo Editor */}
-                  <div className="rounded-2xl border border-black/[0.06] bg-[#FBF6F5] p-4">
-                    <p className="text-[12.5px] font-extrabold text-[#1a1818]">شعار المتجر (Logo)</p>
+                  <div className={`${GLASS_SUBCARD} p-4`}>
+                    <p className="text-[12.5px] font-extrabold text-white">شعار المتجر (Logo)</p>
                     <div className="mt-3 flex items-center gap-3">
                       <StoreLogo
                         logo={contentForm.logo}
                         alt={contentForm.storeName}
-                        className="h-16 w-16"
+                        className="h-16 w-16 rounded-2xl border border-white/15 bg-white/10"
                         iconSize={24}
                       />
                       <div className="flex-1 space-y-2">
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-[12px] font-extrabold text-white transition hover:bg-primary-hover">
+                        <label className={`${GLASS_BTN_SKY} cursor-pointer rounded-xl px-3.5 py-2 text-[12px]`}>
                           <Upload size={14} />
                           <span>رفع شعار جديد</span>
                           <input
@@ -1718,17 +2092,17 @@ export default function AdminPage() {
                           onChange={(e) => setContentForm((prev) => ({ ...prev, logo: e.target.value }))}
                           placeholder="أو الصق رابط الشعار..."
                           dir="ltr"
-                          className="w-full rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-right text-[12px]"
+                          className={`${GLASS_INPUT_COMPACT} w-full text-right`}
                         />
                       </div>
                     </div>
                   </div>
 
                   {/* Hero Background Image Editor */}
-                  <div className="rounded-2xl border border-black/[0.06] bg-[#FBF6F5] p-4">
-                    <p className="text-[12.5px] font-extrabold text-[#1a1818]">صورة خلفية البانر الرئيسي</p>
+                  <div className={`${GLASS_SUBCARD} p-4`}>
+                    <p className="text-[12.5px] font-extrabold text-white">صورة خلفية البانر الرئيسي</p>
                     <div className="mt-3 space-y-2.5">
-                      <div className="relative h-28 w-full overflow-hidden rounded-2xl border border-black/[0.08] bg-white">
+                      <div className="relative h-28 w-full overflow-hidden rounded-2xl border border-white/20 bg-[#1c070c]/80">
                         {contentForm.heroImage ? (
                           <img
                             src={contentForm.heroImage}
@@ -1736,13 +2110,13 @@ export default function AdminPage() {
                             className="h-full w-full object-cover"
                           />
                         ) : (
-                          <div className="flex h-full items-center justify-center text-[12px] font-bold text-[#B4A2A0]">
+                          <div className="flex h-full items-center justify-center text-[12px] font-bold text-white/45">
                             لا توجد صورة خلفية
                           </div>
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-[12px] font-extrabold text-white transition hover:bg-primary-hover">
+                        <label className={`${GLASS_BTN_SKY} cursor-pointer rounded-xl px-3.5 py-2 text-[12px]`}>
                           <Upload size={14} />
                           <span>رفع صورة خلفية</span>
                           <input
@@ -1759,7 +2133,7 @@ export default function AdminPage() {
                           }
                           placeholder="أو الصق رابط صورة الخلفية..."
                           dir="ltr"
-                          className="min-w-0 flex-1 rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-right text-[12px]"
+                          className={`${GLASS_INPUT_COMPACT} min-w-0 flex-1 text-right`}
                         />
                       </div>
                     </div>
@@ -1768,8 +2142,8 @@ export default function AdminPage() {
               </div>
 
               {/* Page Texts Card */}
-              <div className="rounded-3xl border border-black/[0.06] bg-white p-5">
-                <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">نصوص الصفحة والعناوين</h2>
+              <div className={`${GLASS_CARD} p-5`}>
+                <h2 className="font-display text-[15px] font-extrabold text-white">نصوص الصفحة والعناوين</h2>
                 <div className="mt-4 grid gap-3 sm:grid-cols-2">
                   {(
                     [
@@ -1791,30 +2165,30 @@ export default function AdminPage() {
                     ] as [keyof typeof contentForm, string][]
                   ).map(([field, label]) => (
                     <div key={field}>
-                      <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">{label}</label>
+                      <label className="mb-1 block text-[11.5px] font-bold text-white/70">{label}</label>
                       <input
                         value={String(contentForm[field] || '')}
                         onChange={(e) => setContentForm((prev) => ({ ...prev, [field]: e.target.value }))}
-                        className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px] font-medium text-[#1a1818]"
+                        className={GLASS_INPUT}
                       />
                     </div>
                   ))}
                   <div className="sm:col-span-2">
-                    <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">نص البانر</label>
+                    <label className="mb-1 block text-[11.5px] font-bold text-white/70">نص البانر</label>
                     <textarea
                       rows={2}
                       value={contentForm.heroText}
                       onChange={(e) => setContentForm((prev) => ({ ...prev, heroText: e.target.value }))}
-                      className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px] font-medium text-[#1a1818]"
+                      className={GLASS_INPUT}
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">ملاحظة التذييل</label>
+                    <label className="mb-1 block text-[11.5px] font-bold text-white/70">ملاحظة التذييل</label>
                     <textarea
                       rows={2}
                       value={contentForm.footerNote}
                       onChange={(e) => setContentForm((prev) => ({ ...prev, footerNote: e.target.value }))}
-                      className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px] font-medium text-[#1a1818]"
+                      className={GLASS_INPUT}
                     />
                   </div>
                 </div>
@@ -1829,7 +2203,7 @@ export default function AdminPage() {
                       notify(formatAppwriteUiError(err, 'تعذّر حفظ النصوص والصور'));
                     }
                   }}
-                  className="mt-4 inline-flex h-11 items-center gap-2 rounded-2xl bg-primary px-5 text-[13px] font-extrabold text-white"
+                  className={`${GLASS_BTN_EMERALD} mt-4 h-11 px-5 text-[13px]`}
                 >
                   <Save size={16} />
                   <span>حفظ النصوص والصور</span>
@@ -1918,13 +2292,13 @@ export default function AdminPage() {
             };
 
             return (
-              <div className="space-y-5 rounded-3xl border border-black/[0.06] bg-white p-5">
+              <div className={`${GLASS_CARD} space-y-5 p-5`}>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">
+                    <h2 className="font-display text-[15px] font-extrabold text-white">
                       عروض وخصومات البانر الرئيسي
                     </h2>
-                    <p className="mt-0.5 text-[11.5px] font-medium text-[#9C8A88]">
+                    <p className="mt-0.5 text-[11.5px] font-medium text-white/60">
                       تظهر العروض المفعّلة داخل البانر الرئيسي للصفحة الرئيسية بنفس حجمه مع التقليب يمينًا ويسارًا (بالصور أو الفيديو)
                     </p>
                   </div>
@@ -1933,7 +2307,7 @@ export default function AdminPage() {
                     <button
                       type="button"
                       onClick={handleAddOffer}
-                      className="inline-flex h-10 items-center gap-1.5 rounded-2xl border border-primary/30 bg-primary/10 px-4 text-[12.5px] font-extrabold text-primary transition hover:bg-primary hover:text-white"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-2xl border border-white/25 bg-white/10 px-4 text-[12.5px] font-extrabold text-white transition hover:border-white/40 hover:bg-[#800020] hover:text-white"
                     >
                       <Plus size={15} />
                       <span>إضافة عرض للبانر</span>
@@ -1943,7 +2317,7 @@ export default function AdminPage() {
                       type="button"
                       disabled={savingPromoOffers}
                       onClick={() => persistOffersList(promoOffersDraft, 'تم حفظ جميع عروض البانر الرئيسي')}
-                      className="inline-flex h-10 items-center gap-2 rounded-2xl bg-primary px-4 text-[12.5px] font-extrabold text-white transition hover:bg-primary-hover disabled:opacity-60"
+                      className={`${GLASS_BTN_EMERALD} h-10 px-4 text-[12.5px]`}
                     >
                       <Save size={15} />
                       <span>{savingPromoOffers ? 'جارٍ الحفظ…' : 'حفظ التغييرات'}</span>
@@ -1954,22 +2328,22 @@ export default function AdminPage() {
                 {/* Offers List */}
                 <div className="space-y-2.5">
                   {promoOffersDraft.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-dashed border-black/10 bg-[#FBF6F5] px-6 py-10 text-center">
-                      <span className="grid h-12 w-12 place-items-center rounded-2xl bg-primary/10 text-primary">
+                    <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-white/25 bg-white/[0.06] px-6 py-10 text-center">
+                      <span className="grid h-12 w-12 place-items-center rounded-2xl border border-white/25 bg-[#800020]/50 text-white">
                         <Megaphone size={22} />
                       </span>
                       <div>
-                        <p className="font-display text-[14px] font-extrabold text-[#1a1818]">
+                        <p className="font-display text-[14px] font-extrabold text-white">
                           لا توجد عروض مضافة للبانر الرئيسي حاليًا
                         </p>
-                        <p className="mt-1 text-[12px] font-medium text-[#9C8A88]">
+                        <p className="mt-1 text-[12px] font-medium text-white/75">
                           أضف عرضًا بالصورة أو الفيديو ليتمكّن الزوار من التقليب يمينًا وشمالًا داخل البانر الرئيسي
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={handleAddOffer}
-                        className="inline-flex h-10 items-center gap-1.5 rounded-2xl bg-primary px-4 text-[12.5px] font-extrabold text-white transition hover:bg-primary-hover"
+                        className={`${GLASS_BTN_SKY} h-10 px-4 text-[12.5px]`}
                       >
                         <Plus size={15} />
                         <span>إضافة أول عرض الآن</span>
@@ -1983,14 +2357,14 @@ export default function AdminPage() {
                           <div
                             key={offer.id}
                             onClick={() => setSelectedOfferId(offer.id)}
-                            className={`cursor-pointer rounded-2xl border p-3 transition ${
+                            className={`cursor-pointer rounded-2xl border p-3 transition-all duration-300 hover:-translate-y-0.5 ${
                               isSelected
-                                ? 'border-primary bg-primary/[0.04] shadow-sm'
-                                : 'border-black/[0.08] bg-[#FBF6F5] hover:border-primary/35'
+                                ? 'border-white/50 bg-[#800020]/45 shadow-lg shadow-red-950/50'
+                                : 'border-white/20 bg-white/10 hover:border-white/35 hover:bg-white/[0.14]'
                             }`}
                           >
                             <div className="flex items-start gap-2.5">
-                              <div className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl bg-white ring-1 ring-black/[0.06]">
+                              <div className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-white/20 bg-[#1c070c]/80">
                                 {offer.mediaUrl && offer.mediaType === 'image' ? (
                                   <img
                                     src={offer.mediaUrl}
@@ -1998,60 +2372,60 @@ export default function AdminPage() {
                                     className="h-full w-full object-cover"
                                   />
                                 ) : offer.mediaType === 'video' ? (
-                                  <Film size={20} className="text-primary" />
+                                  <Film size={20} className="text-red-300" />
                                 ) : (
-                                  <ImageIcon size={20} className="text-[#B4A2A0]" />
+                                  <ImageIcon size={20} className="text-white/50" />
                                 )}
                               </div>
 
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="text-[10.5px] font-extrabold text-[#9C8A88] tabular-nums">
+                                  <span className="text-[10.5px] font-extrabold text-white/50 tabular-nums">
                                     #{idx + 1}
                                   </span>
                                   <span
-                                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
                                       offer.enabled
-                                        ? 'bg-emerald-500/12 text-emerald-700'
-                                        : 'bg-stone-200 text-stone-600'
+                                        ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
+                                        : 'border-white/15 bg-white/10 text-white/60'
                                     }`}
                                   >
                                     {offer.enabled ? 'مفعّل' : 'مخفي'}
                                   </span>
-                                  <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#7A6C6A]">
+                                  <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-bold text-white/70">
                                     {offer.mediaType === 'video' ? 'فيديو' : 'صورة'}
                                   </span>
                                 </div>
-                                <p className="mt-1 truncate font-display text-[13px] font-extrabold text-[#1a1818]">
+                                <p className="mt-1 truncate font-display text-[13px] font-extrabold text-white">
                                   {offer.title || offer.badge || 'عرض بدون عنوان'}
                                 </p>
                               </div>
                             </div>
 
                             <div
-                              className="mt-2.5 flex items-center justify-between gap-1.5 border-t border-black/[0.06] pt-2"
+                              className="mt-2.5 flex items-center justify-between gap-1.5 border-t border-white/10 pt-2"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <button
                                 type="button"
                                 onClick={() => handleToggleOffer(offer.id)}
-                                className={`rounded-xl px-2.5 py-1 text-[11px] font-extrabold transition ${
+                                className={`rounded-xl border px-2.5 py-1 text-[11px] font-extrabold transition ${
                                   offer.enabled
-                                    ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                    : 'bg-stone-200 text-stone-700 hover:bg-stone-300'
+                                    ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                                    : 'border-white/15 bg-white/10 text-white/75 hover:bg-white/15'
                                 }`}
                               >
                                 {offer.enabled ? 'إخفاء' : 'تفعيل'}
                               </button>
 
                               <div className="flex items-center gap-1">
-                                <button
+                                  <button
                                   type="button"
                                   disabled={idx === 0}
                                   onClick={() => handleMoveOffer(idx, -1)}
                                   aria-label="تقديم العرض"
                                   title="تقديم"
-                                  className="grid h-7 w-7 place-items-center rounded-lg bg-white text-[#5B5150] ring-1 ring-black/[0.06] hover:text-primary disabled:opacity-40"
+                                  className="grid h-7 w-7 place-items-center rounded-lg border border-white/20 bg-white/10 text-white/80 transition hover:border-white/40 hover:bg-[#800020] hover:text-white disabled:opacity-40"
                                 >
                                   <ArrowUp size={13} />
                                 </button>
@@ -2061,7 +2435,7 @@ export default function AdminPage() {
                                   onClick={() => handleMoveOffer(idx, 1)}
                                   aria-label="تأخير العرض"
                                   title="تأخير"
-                                  className="grid h-7 w-7 place-items-center rounded-lg bg-white text-[#5B5150] ring-1 ring-black/[0.06] hover:text-primary disabled:opacity-40"
+                                  className="grid h-7 w-7 place-items-center rounded-lg border border-white/20 bg-white/10 text-white/80 transition hover:border-white/40 hover:bg-[#800020] hover:text-white disabled:opacity-40"
                                 >
                                   <ArrowDown size={13} />
                                 </button>
@@ -2070,7 +2444,7 @@ export default function AdminPage() {
                                   onClick={() => setSelectedOfferId(offer.id)}
                                   aria-label="تعديل العرض"
                                   title="تعديل"
-                                  className="grid h-7 w-7 place-items-center rounded-lg bg-white text-[#5B5150] ring-1 ring-black/[0.06] hover:text-primary"
+                                  className="grid h-7 w-7 place-items-center rounded-lg border border-white/20 bg-white/10 text-white/80 transition hover:border-white/40 hover:bg-[#800020] hover:text-white"
                                 >
                                   <Pencil size={13} />
                                 </button>
@@ -2079,7 +2453,7 @@ export default function AdminPage() {
                                   onClick={() => handleDeleteOffer(offer.id)}
                                   aria-label="حذف العرض"
                                   title="حذف"
-                                  className="grid h-7 w-7 place-items-center rounded-lg bg-white text-[#B4A2A0] ring-1 ring-black/[0.06] hover:bg-primary/10 hover:text-primary"
+                                  className="grid h-7 w-7 place-items-center rounded-lg border border-white/20 bg-white/10 text-white/70 transition hover:border-red-400/50 hover:bg-[#b91c1c]/60 hover:text-white"
                                 >
                                   <Trash2 size={13} />
                                 </button>
@@ -2094,34 +2468,35 @@ export default function AdminPage() {
 
                 {/* Selected Offer Editor + Live Hero Preview */}
                 {activeOffer && (
-                  <div className="grid gap-5 border-t border-black/[0.06] pt-5 lg:grid-cols-[1.15fr_0.85fr]">
+                  <div className="grid gap-5 border-t border-white/15 pt-5 lg:grid-cols-[1.15fr_0.85fr]">
                     <div className="space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="font-display text-[13.5px] font-extrabold text-[#1a1818]">
+                        <p className="font-display text-[13.5px] font-extrabold text-white">
                           تعديل تفاصيل العرض المحدد
                         </p>
-                        <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-1.5 text-[12px] font-extrabold text-[#1a1818]">
+                        <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3 py-1.5 text-[12px] font-extrabold text-white">
                           <input
                             type="checkbox"
                             checked={activeOffer.enabled}
                             onChange={(e) => updateActiveOffer({ enabled: e.target.checked })}
+                            className="accent-[#dc2626]"
                           />
                           <span>ظاهر ضمن البانر الرئيسي</span>
                         </label>
                       </div>
 
                       <div>
-                        <label className="mb-1.5 block text-[11.5px] font-bold text-[#5B5150]">
+                        <label className="mb-1.5 block text-[11.5px] font-bold text-white/75">
                           نوع الوسائط داخل العرض
                         </label>
-                        <div className="inline-flex rounded-2xl border border-black/[0.08] bg-[#FBF6F5] p-1">
+                        <div className="inline-flex rounded-2xl border border-white/20 bg-white/10 p-1">
                           <button
                             type="button"
                             onClick={() => updateActiveOffer({ mediaType: 'image' })}
                             className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[12px] font-extrabold transition ${
                               activeOffer.mediaType === 'image'
-                                ? 'bg-white text-primary shadow-sm'
-                                : 'text-[#5B5150] hover:text-[#1a1818]'
+                                ? 'bg-gradient-to-r from-[#800020] to-[#b91c1c] text-white shadow-sm'
+                                : 'text-white/75 hover:text-white'
                             }`}
                           >
                             <ImageIcon size={15} />
@@ -2132,8 +2507,8 @@ export default function AdminPage() {
                             onClick={() => updateActiveOffer({ mediaType: 'video' })}
                             className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[12px] font-extrabold transition ${
                               activeOffer.mediaType === 'video'
-                                ? 'bg-white text-primary shadow-sm'
-                                : 'text-[#5B5150] hover:text-[#1a1818]'
+                                ? 'bg-gradient-to-r from-[#800020] to-[#b91c1c] text-white shadow-sm'
+                                : 'text-white/75 hover:text-white'
                             }`}
                           >
                             <Film size={15} />
@@ -2143,9 +2518,9 @@ export default function AdminPage() {
                       </div>
 
                       {/* Media Upload / URL */}
-                      <div className="rounded-2xl border border-black/[0.06] bg-[#FBF6F5] p-4">
+                      <div className={`${GLASS_SUBCARD} p-4`}>
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="text-[12.5px] font-extrabold text-[#1a1818]">
+                          <p className="text-[12.5px] font-extrabold text-white">
                             {activeOffer.mediaType === 'video'
                               ? 'إضافة فيديو العرض (رفع ملف أو رابط)'
                               : 'إضافة صورة العرض (رفع ملف أو رابط)'}
@@ -2154,7 +2529,7 @@ export default function AdminPage() {
                             <button
                               type="button"
                               onClick={() => updateActiveOffer({ mediaUrl: '' })}
-                              className="text-[11.5px] font-bold text-primary hover:underline"
+                              className="text-[11.5px] font-bold text-rose-300 hover:underline"
                             >
                               إزالة الوسائط
                             </button>
@@ -2162,7 +2537,7 @@ export default function AdminPage() {
                         </div>
 
                         <div className="mt-3 flex flex-wrap items-center gap-2">
-                          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-[12px] font-extrabold text-white transition hover:bg-primary-hover">
+                          <label className={`${GLASS_BTN_SKY} cursor-pointer rounded-xl px-3.5 py-2 text-[12px]`}>
                             <Upload size={14} />
                             <span>
                               {promoMediaUploading
@@ -2218,7 +2593,7 @@ export default function AdminPage() {
                         </div>
 
                         <div className="mt-3">
-                          <label className="mb-1 block text-[11px] font-bold text-[#8C7A78]">
+                          <label className="mb-1 block text-[11px] font-bold text-white/60">
                             {activeOffer.mediaType === 'video'
                               ? 'أو الصق رابط فيديو (YouTube / Vimeo / رابط MP4 مباشر)'
                               : 'أو الصق رابط الصورة المباشر'}
@@ -2232,7 +2607,7 @@ export default function AdminPage() {
                                 : 'https://example.com/promo-banner.jpg'
                             }
                             dir="ltr"
-                            className="w-full rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-left text-[12px] font-medium text-[#1a1818]"
+                            className={`${GLASS_INPUT_COMPACT} w-full text-left`}
                           />
                         </div>
                       </div>
@@ -2240,29 +2615,29 @@ export default function AdminPage() {
                       {/* Text & CTA Fields */}
                       <div className="grid gap-3 sm:grid-cols-2">
                         <div>
-                          <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                          <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                             شارة العرض (اختياري)
                           </label>
                           <input
                             value={activeOffer.badge}
                             onChange={(e) => updateActiveOffer({ badge: e.target.value })}
                             placeholder="مثال: خصم 25% لفترة محدودة"
-                            className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px] font-medium text-[#1a1818]"
+                            className={GLASS_INPUT}
                           />
                         </div>
                         <div>
-                          <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                          <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                             عنوان العرض (اتركه فارغًا لعرض الصورة فقط)
                           </label>
                           <input
                             value={activeOffer.title}
                             onChange={(e) => updateActiveOffer({ title: e.target.value })}
                             placeholder="عروض وخصومات New Tech"
-                            className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px] font-medium text-[#1a1818]"
+                            className={GLASS_INPUT}
                           />
                         </div>
                         <div className="sm:col-span-2">
-                          <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                          <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                             وصف وتفاصيل العرض (اختياري)
                           </label>
                           <textarea
@@ -2270,22 +2645,22 @@ export default function AdminPage() {
                             value={activeOffer.subtitle}
                             onChange={(e) => updateActiveOffer({ subtitle: e.target.value })}
                             placeholder="اكتب تفاصيل العرض أو الخصم أو المنتجات المشمولة..."
-                            className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px] font-medium text-[#1a1818]"
+                            className={GLASS_INPUT}
                           />
                         </div>
                         <div>
-                          <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                          <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                             نص زر الانتقال
                           </label>
                           <input
                             value={activeOffer.ctaLabel}
                             onChange={(e) => updateActiveOffer({ ctaLabel: e.target.value })}
                             placeholder="تسوّق العروض الآن"
-                            className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px] font-medium text-[#1a1818]"
+                            className={GLASS_INPUT}
                           />
                         </div>
                         <div>
-                          <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                          <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                             رابط التوجيه عند الضغط
                           </label>
                           <input
@@ -2293,18 +2668,18 @@ export default function AdminPage() {
                             onChange={(e) => updateActiveOffer({ ctaLink: e.target.value })}
                             placeholder="/shop أو /product/SKU"
                             dir="ltr"
-                            className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-left text-[12.5px] font-medium text-[#1a1818]"
+                            className={`${GLASS_INPUT} text-left`}
                           />
                         </div>
                       </div>
 
                       {/* Quick Destination Helper */}
                       <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-                        <span className="font-bold text-[#8C7A78]">توجيه سريع:</span>
+                        <span className="font-bold text-white/60">توجيه سريع:</span>
                         <button
                           type="button"
                           onClick={() => updateActiveOffer({ ctaLink: '/shop' })}
-                          className="rounded-xl border border-black/10 bg-[#FBF6F5] px-2.5 py-1 font-bold text-[#5B5150] hover:border-primary/40 hover:text-primary"
+                          className={`${GLASS_BTN_GHOST} rounded-xl px-2.5 py-1 text-[11.5px]`}
                         >
                           كل المنتجات (/shop)
                         </button>
@@ -2313,7 +2688,7 @@ export default function AdminPage() {
                           onChange={(e) => {
                             if (e.target.value) updateActiveOffer({ ctaLink: e.target.value });
                           }}
-                          className="max-w-[230px] rounded-xl border border-black/10 bg-white px-2.5 py-1 text-[11.5px] font-bold text-[#5B5150]"
+                          className={`${GLASS_SELECT_COMPACT} max-w-[230px]`}
                         >
                           <option value="">اختر منتجًا محددًا للعرض…</option>
                           {products.map((p) => (
@@ -2331,7 +2706,7 @@ export default function AdminPage() {
                           onClick={() =>
                             persistOffersList(promoOffersDraft, 'تم حفظ العرض وتحديث البانر الرئيسي')
                           }
-                          className="inline-flex h-11 items-center gap-2 rounded-2xl bg-primary px-5 text-[13px] font-extrabold text-white transition hover:bg-primary-hover disabled:opacity-60"
+                          className={`${GLASS_BTN_EMERALD} h-11 px-5 text-[13px]`}
                         >
                           <Save size={16} />
                           <span>{savingPromoOffers ? 'جارٍ الحفظ…' : 'حفظ العرض في البانر الرئيسي'}</span>
@@ -2340,11 +2715,11 @@ export default function AdminPage() {
                     </div>
 
                     {/* Live Hero Banner Slide Preview */}
-                    <div className="rounded-3xl border border-black/[0.07] bg-[#FBF6F5] p-4">
-                      <p className="mb-3 text-[12px] font-extrabold text-[#5B5150]">
+                    <div className={`${GLASS_SUBCARD} p-4`}>
+                      <p className="mb-3 text-[12px] font-extrabold text-white/75">
                         معاينة شكل الشريحة داخل البانر الرئيسي
                       </p>
-                      <div className="relative min-h-[260px] overflow-hidden rounded-[24px] border border-black/[0.08] bg-[#FAF3F2] shadow-sm">
+                      <div className="relative min-h-[260px] overflow-hidden rounded-[24px] border border-white/15 bg-[#FAF3F2] shadow-sm">
                         {activeOffer.mediaType === 'video' && activeOffer.mediaUrl ? (
                           <div className="space-y-3 p-4">
                             <PromoMediaPreview
@@ -2412,7 +2787,7 @@ export default function AdminPage() {
                           </>
                         )}
                       </div>
-                      <p className="mt-2.5 text-[11px] font-medium text-[#8C7A78]">
+                      <p className="mt-2.5 text-[11px] font-medium text-white/55">
                         في المتجر الرئيسي، تظهر أسهم يمين وشمال ونقاط تنقل أسفل البانر لتصفح كل العروض المفعّلة بجانب البانر الأساسي.
                       </p>
                     </div>
@@ -2424,42 +2799,42 @@ export default function AdminPage() {
 
           {/* 6. PAYMENTS, DELIVERY & SOCIAL LINKS TAB */}
           {tab === 'payments' && (
-            <div className="space-y-5 rounded-3xl border border-black/[0.06] bg-white p-5">
-              <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">
+            <div className={`${GLASS_CARD} space-y-5 p-5`}>
+              <h2 className="font-display text-[15px] font-extrabold text-white">
                 الدفع والتوصيل وروابط التواصل
               </h2>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">رقم واتساب المتجر</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">رقم واتساب المتجر</label>
                   <input
                     value={whatsappDraft}
                     onChange={(e) => setWhatsappDraft(e.target.value)}
                     dir="ltr"
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-right text-[12.5px] font-medium"
+                    className={`${GLASS_INPUT} text-right`}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                     التوصيل المجاني فوق مبلغ (0 = معطل)
                   </label>
                   <input
                     type="number"
                     value={freeFromDraft}
                     onChange={(e) => setFreeFromDraft(Number(e.target.value) || 0)}
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px] font-medium"
+                    className={GLASS_INPUT}
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">رسالة واتساب التلقائية</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">رسالة واتساب التلقائية</label>
                   <input
                     value={whatsappMsgDraft}
                     onChange={(e) => setWhatsappMsgDraft(e.target.value)}
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px] font-medium"
+                    className={GLASS_INPUT}
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                     رابط صفحة فيسبوك (الزر العائم فوق واتساب)
                   </label>
                   <input
@@ -2467,22 +2842,24 @@ export default function AdminPage() {
                     onChange={(e) => setFacebookUrlDraft(e.target.value)}
                     placeholder="https://www.facebook.com/..."
                     dir="ltr"
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-right text-[12.5px] font-medium"
+                    className={`${GLASS_INPUT} text-right`}
                   />
                 </div>
-                <label className="flex items-center gap-2 text-[12.5px] font-bold text-[#1a1818]">
+                <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-bold text-white">
                   <input
                     type="checkbox"
                     checked={whatsappBtnDraft}
                     onChange={(e) => setWhatsappBtnDraft(e.target.checked)}
+                    className="accent-[#dc2626]"
                   />
                   <span>إظهار زر واتساب العائم</span>
                 </label>
-                <label className="flex items-center gap-2 text-[12.5px] font-bold text-[#1a1818]">
+                <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-bold text-white">
                   <input
                     type="checkbox"
                     checked={facebookBtnDraft}
                     onChange={(e) => setFacebookBtnDraft(e.target.checked)}
+                    className="accent-[#dc2626]"
                   />
                   <span>إظهار زر فيسبوك العائم</span>
                 </label>
@@ -2491,7 +2868,7 @@ export default function AdminPage() {
               {/* Delivery Methods */}
               <div className="space-y-2.5 pt-2">
                 <div className="flex items-center justify-between">
-                  <p className="text-[12.5px] font-extrabold text-[#1a1818]">طرق التوصيل</p>
+                  <p className="text-[12.5px] font-extrabold text-white">طرق التوصيل</p>
                   <button
                     type="button"
                     onClick={() =>
@@ -2506,14 +2883,14 @@ export default function AdminPage() {
                         },
                       ])
                     }
-                    className="inline-flex items-center gap-1 rounded-xl bg-primary/10 px-3 py-1.5 text-[11.5px] font-extrabold text-primary"
+                    className="inline-flex items-center gap-1 rounded-xl border border-white/25 bg-[#800020]/50 px-3 py-1.5 text-[11.5px] font-extrabold text-white transition hover:bg-[#b91c1c]"
                   >
                     <Plus size={13} />
                     <span>إضافة طريقة توصيل</span>
                   </button>
                 </div>
                 {deliveryMethodsDraft.map((d, idx) => (
-                  <div key={d.key} className="grid items-center gap-2 rounded-2xl bg-[#FBF6F5] p-3 sm:grid-cols-12">
+                  <div key={d.key} className={`${GLASS_SUBCARD} grid items-center gap-2 p-3 sm:grid-cols-12`}>
                     <input
                       value={d.label}
                       onChange={(e) =>
@@ -2522,7 +2899,7 @@ export default function AdminPage() {
                         )
                       }
                       placeholder="اسم الطريقة"
-                      className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium sm:col-span-5"
+                      className={`${GLASS_INPUT_COMPACT} sm:col-span-5`}
                     />
                     <input
                       type="number"
@@ -2533,7 +2910,7 @@ export default function AdminPage() {
                         )
                       }
                       placeholder="التكلفة"
-                      className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium sm:col-span-2"
+                      className={`${GLASS_INPUT_COMPACT} sm:col-span-2`}
                     />
                     <input
                       value={d.days}
@@ -2543,10 +2920,10 @@ export default function AdminPage() {
                         )
                       }
                       placeholder="مدة التوصيل"
-                      className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium sm:col-span-3"
+                      className={`${GLASS_INPUT_COMPACT} sm:col-span-3`}
                     />
                     <div className="flex items-center justify-end gap-2 sm:col-span-2">
-                      <label className="flex items-center gap-1 text-[11px] font-bold">
+                      <label className="flex cursor-pointer items-center gap-1 text-[11px] font-bold text-white/85">
                         <input
                           type="checkbox"
                           checked={d.enabled}
@@ -2555,6 +2932,7 @@ export default function AdminPage() {
                               prev.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)),
                             )
                           }
+                          className="accent-[#dc2626]"
                         />
                         <span>مفعّل</span>
                       </label>
@@ -2563,7 +2941,7 @@ export default function AdminPage() {
                         onClick={() =>
                           setDeliveryMethodsDraft((prev) => prev.filter((_, i) => i !== idx))
                         }
-                        className="grid h-8 w-8 place-items-center rounded-lg text-[#B4A2A0] hover:bg-primary/10 hover:text-primary"
+                        className="grid h-8 w-8 place-items-center rounded-lg text-white/60 transition hover:bg-[#b91c1c]/50 hover:text-white"
                       >
                         <Trash2 size={14} />
                       </button>
@@ -2575,7 +2953,7 @@ export default function AdminPage() {
               {/* Payment Methods */}
               <div className="space-y-2.5 pt-2">
                 <div className="flex items-center justify-between">
-                  <p className="text-[12.5px] font-extrabold text-[#1a1818]">طرق الدفع</p>
+                  <p className="text-[12.5px] font-extrabold text-white">طرق الدفع</p>
                   <button
                     type="button"
                     onClick={() =>
@@ -2591,14 +2969,14 @@ export default function AdminPage() {
                         },
                       ])
                     }
-                    className="inline-flex items-center gap-1 rounded-xl bg-primary/10 px-3 py-1.5 text-[11.5px] font-extrabold text-primary"
+                    className="inline-flex items-center gap-1 rounded-xl border border-white/25 bg-[#800020]/50 px-3 py-1.5 text-[11.5px] font-extrabold text-white transition hover:bg-[#b91c1c]"
                   >
                     <Plus size={13} />
                     <span>إضافة طريقة دفع</span>
                   </button>
                 </div>
                 {paymentMethodsDraft.map((p, idx) => (
-                  <div key={p.key} className="space-y-2 rounded-2xl bg-[#FBF6F5] p-3">
+                  <div key={p.key} className={`${GLASS_SUBCARD} space-y-2 p-3`}>
                     <div className="grid gap-2 sm:grid-cols-2">
                       <input
                         value={p.label}
@@ -2608,7 +2986,7 @@ export default function AdminPage() {
                           )
                         }
                         placeholder="اسم طريقة الدفع"
-                        className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium"
+                        className={GLASS_INPUT_COMPACT}
                       />
                       <input
                         value={p.hint}
@@ -2618,7 +2996,7 @@ export default function AdminPage() {
                           )
                         }
                         placeholder="الوصف المختصر"
-                        className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium"
+                        className={GLASS_INPUT_COMPACT}
                       />
                     </div>
                     <textarea
@@ -2630,11 +3008,11 @@ export default function AdminPage() {
                         )
                       }
                       placeholder="تفاصيل التحويل (اختياري)"
-                      className="w-full rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium"
+                      className={`${GLASS_INPUT_COMPACT} w-full`}
                     />
                     <div className="flex items-center justify-between pt-1">
-                      <div className="flex items-center gap-4 text-[11.5px] font-bold text-[#5B5150]">
-                        <label className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-4 text-[11.5px] font-bold text-white/75">
+                        <label className="flex cursor-pointer items-center gap-1.5">
                           <input
                             type="checkbox"
                             checked={p.enabled}
@@ -2643,10 +3021,11 @@ export default function AdminPage() {
                                 prev.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)),
                               )
                             }
+                            className="accent-[#dc2626]"
                           />
                           <span>مفعّل</span>
                         </label>
-                        <label className="flex items-center gap-1.5">
+                        <label className="flex cursor-pointer items-center gap-1.5">
                           <input
                             type="checkbox"
                             checked={p.proof}
@@ -2655,6 +3034,7 @@ export default function AdminPage() {
                                 prev.map((x, i) => (i === idx ? { ...x, proof: e.target.checked } : x)),
                               )
                             }
+                            className="accent-[#dc2626]"
                           />
                           <span>طلب إيصال تحويل</span>
                         </label>
@@ -2664,7 +3044,7 @@ export default function AdminPage() {
                         onClick={() =>
                           setPaymentMethodsDraft((prev) => prev.filter((_, i) => i !== idx))
                         }
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold text-[#B4A2A0] hover:bg-primary/10 hover:text-primary"
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold text-white/50 transition hover:bg-rose-500/15 hover:text-rose-300"
                       >
                         <Trash2 size={13} />
                         <span>حذف</span>
@@ -2693,7 +3073,7 @@ export default function AdminPage() {
                     notify(formatAppwriteUiError(err, 'تعذّر حفظ الإعدادات'));
                   }
                 }}
-                className="inline-flex h-11 items-center gap-2 rounded-2xl bg-primary px-5 text-[13px] font-extrabold text-white"
+                className={`${GLASS_BTN_EMERALD} h-11 px-5 text-[13px]`}
               >
                 <Save size={16} />
                 <span>حفظ الإعدادات</span>
@@ -2703,76 +3083,76 @@ export default function AdminPage() {
 
           {/* 7. CUSTOMER SERVICE & TECHNICAL SUPPORT TAB */}
           {tab === 'support' && (
-            <div className="space-y-5 rounded-3xl border border-black/[0.06] bg-white p-5">
+            <div className={`${GLASS_CARD} space-y-5 p-5`}>
               <div>
-                <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">
+                <h2 className="font-display text-[15px] font-extrabold text-white">
                   خدمة العملاء والدعم الفني والخدمات
                 </h2>
-                <p className="mt-0.5 text-[11.5px] font-medium text-[#9C8A88]">
+                <p className="mt-0.5 text-[11.5px] font-medium text-white/60">
                   تحكم كامل في أرقام خدمة العملاء وبانر الدعم الفني وبطاقات الضمان والخدمات
                 </p>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">عنوان قسم الخدمات</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">عنوان قسم الخدمات</label>
                   <input
                     value={supportMetaDraft.servicesTitle}
                     onChange={(e) =>
                       setSupportMetaDraft((prev) => ({ ...prev, servicesTitle: e.target.value }))
                     }
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px]"
+                    className={GLASS_INPUT}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">وصف قسم الخدمات</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">وصف قسم الخدمات</label>
                   <input
                     value={supportMetaDraft.servicesSubtitle}
                     onChange={(e) =>
                       setSupportMetaDraft((prev) => ({ ...prev, servicesSubtitle: e.target.value }))
                     }
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px]"
+                    className={GLASS_INPUT}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">شارة الدعم الفني</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">شارة الدعم الفني</label>
                   <input
                     value={supportMetaDraft.supportTitle}
                     onChange={(e) =>
                       setSupportMetaDraft((prev) => ({ ...prev, supportTitle: e.target.value }))
                     }
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px]"
+                    className={GLASS_INPUT}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">الهاتف الرئيسي</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">الهاتف الرئيسي</label>
                   <input
                     value={supportMetaDraft.phone}
                     onChange={(e) =>
                       setSupportMetaDraft((prev) => ({ ...prev, phone: e.target.value }))
                     }
                     dir="ltr"
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-right text-[12.5px]"
+                    className={`${GLASS_INPUT} text-right`}
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">عنوان بانر الدعم الفني</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">عنوان بانر الدعم الفني</label>
                   <input
                     value={supportMetaDraft.supportSubtitle}
                     onChange={(e) =>
                       setSupportMetaDraft((prev) => ({ ...prev, supportSubtitle: e.target.value }))
                     }
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px]"
+                    className={GLASS_INPUT}
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">مواعيد وتفاصيل الدعم</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">مواعيد وتفاصيل الدعم</label>
                   <input
                     value={supportMetaDraft.supportNote}
                     onChange={(e) =>
                       setSupportMetaDraft((prev) => ({ ...prev, supportNote: e.target.value }))
                     }
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-[12.5px]"
+                    className={GLASS_INPUT}
                   />
                 </div>
               </div>
@@ -2780,7 +3160,7 @@ export default function AdminPage() {
               {/* Support Phones */}
               <div className="space-y-2.5 pt-2">
                 <div className="flex items-center justify-between">
-                  <p className="text-[12.5px] font-extrabold text-[#1a1818]">أرقام خدمة العملاء والدعم الفني</p>
+                  <p className="text-[12.5px] font-extrabold text-white">أرقام خدمة العملاء والدعم الفني</p>
                   <button
                     type="button"
                     onClick={() =>
@@ -2789,14 +3169,14 @@ export default function AdminPage() {
                         { label: 'خدمة العملاء', number: '', note: 'من 10 ص إلى 10 م' },
                       ])
                     }
-                    className="inline-flex items-center gap-1 rounded-xl bg-primary/10 px-3 py-1.5 text-[11.5px] font-extrabold text-primary"
+                    className="inline-flex items-center gap-1 rounded-xl border border-white/25 bg-[#800020]/50 px-3 py-1.5 text-[11.5px] font-extrabold text-white transition hover:bg-[#b91c1c]"
                   >
                     <Plus size={13} />
                     <span>إضافة رقم دعم</span>
                   </button>
                 </div>
                 {phonesDraft.map((sp, idx) => (
-                  <div key={idx} className="grid items-center gap-2 rounded-2xl bg-[#FBF6F5] p-3 sm:grid-cols-12">
+                  <div key={idx} className={`${GLASS_SUBCARD} grid items-center gap-2 p-3 sm:grid-cols-12`}>
                     <input
                       value={sp.label}
                       onChange={(e) =>
@@ -2805,7 +3185,7 @@ export default function AdminPage() {
                         )
                       }
                       placeholder="القسم (مثل: خدمة العملاء / الدعم الفني)"
-                      className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium sm:col-span-4"
+                      className={`${GLASS_INPUT_COMPACT} sm:col-span-4`}
                     />
                     <input
                       value={sp.number}
@@ -2816,7 +3196,7 @@ export default function AdminPage() {
                       }
                       placeholder="الرقم"
                       dir="ltr"
-                      className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-right text-[12px] font-medium sm:col-span-4"
+                      className={`${GLASS_INPUT_COMPACT} text-right sm:col-span-4`}
                     />
                     <input
                       value={sp.note}
@@ -2826,12 +3206,12 @@ export default function AdminPage() {
                         )
                       }
                       placeholder="مواعيد العمل"
-                      className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium sm:col-span-3"
+                      className={`${GLASS_INPUT_COMPACT} sm:col-span-3`}
                     />
                     <button
                       type="button"
                       onClick={() => setPhonesDraft((prev) => prev.filter((_, i) => i !== idx))}
-                      className="grid h-9 w-9 place-items-center justify-self-end rounded-xl text-[#B4A2A0] hover:bg-primary/10 hover:text-primary sm:col-span-1"
+                      className="grid h-9 w-9 place-items-center justify-self-end rounded-xl text-white/60 transition hover:bg-[#b91c1c]/50 hover:text-white sm:col-span-1"
                     >
                       <Trash2 size={14} />
                     </button>
@@ -2842,7 +3222,7 @@ export default function AdminPage() {
               {/* Service Cards */}
               <div className="space-y-2.5 pt-2">
                 <div className="flex items-center justify-between">
-                  <p className="text-[12.5px] font-extrabold text-[#1a1818]">بطاقات الضمان والخدمات</p>
+                  <p className="text-[12.5px] font-extrabold text-white">بطاقات الضمان والخدمات</p>
                   <button
                     type="button"
                     onClick={() =>
@@ -2851,14 +3231,14 @@ export default function AdminPage() {
                         { icon: 'headset', title: 'خدمة عملاء متميزة', text: 'نرد على استفساراتكم على مدار اليوم.' },
                       ])
                     }
-                    className="inline-flex items-center gap-1 rounded-xl bg-primary/10 px-3 py-1.5 text-[11.5px] font-extrabold text-primary"
+                    className="inline-flex items-center gap-1 rounded-xl border border-white/25 bg-[#800020]/50 px-3 py-1.5 text-[11.5px] font-extrabold text-white transition hover:bg-[#b91c1c]"
                   >
                     <Plus size={13} />
                     <span>إضافة بطاقة خدمة</span>
                   </button>
                 </div>
                 {servicesDraft.map((sv, idx) => (
-                  <div key={idx} className="grid items-center gap-2 rounded-2xl bg-[#FBF6F5] p-3 sm:grid-cols-12">
+                  <div key={idx} className={`${GLASS_SUBCARD} grid items-center gap-2 p-3 sm:grid-cols-12`}>
                     <select
                       value={sv.icon || 'shield'}
                       onChange={(e) =>
@@ -2866,7 +3246,7 @@ export default function AdminPage() {
                           prev.map((x, i) => (i === idx ? { ...x, icon: e.target.value } : x)),
                         )
                       }
-                      className="rounded-xl border border-black/[0.08] bg-white px-2.5 py-2 text-[11.5px] font-bold sm:col-span-3"
+                      className={`${GLASS_SELECT_COMPACT} py-2 sm:col-span-3`}
                     >
                       {SERVICE_ICON_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -2882,7 +3262,7 @@ export default function AdminPage() {
                         )
                       }
                       placeholder="عنوان الخدمة"
-                      className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium sm:col-span-4"
+                      className={`${GLASS_INPUT_COMPACT} sm:col-span-4`}
                     />
                     <input
                       value={sv.text}
@@ -2892,12 +3272,12 @@ export default function AdminPage() {
                         )
                       }
                       placeholder="تفاصيل الخدمة أو رابط"
-                      className="rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium sm:col-span-4"
+                      className={`${GLASS_INPUT_COMPACT} sm:col-span-4`}
                     />
                     <button
                       type="button"
                       onClick={() => setServicesDraft((prev) => prev.filter((_, i) => i !== idx))}
-                      className="grid h-9 w-9 place-items-center justify-self-end rounded-xl text-[#B4A2A0] hover:bg-primary/10 hover:text-primary sm:col-span-1"
+                      className="grid h-9 w-9 place-items-center justify-self-end rounded-xl text-white/50 transition hover:bg-rose-500/15 hover:text-rose-300 sm:col-span-1"
                     >
                       <Trash2 size={14} />
                     </button>
@@ -2919,7 +3299,7 @@ export default function AdminPage() {
                     notify(formatAppwriteUiError(err, 'تعذّر حفظ إعدادات الدعم والخدمات'));
                   }
                 }}
-                className="inline-flex h-11 items-center gap-2 rounded-2xl bg-primary px-5 text-[13px] font-extrabold text-white"
+                className={`${GLASS_BTN_EMERALD} h-11 px-5 text-[13px]`}
               >
                 <Save size={16} />
                 <span>حفظ الدعم والخدمات</span>
@@ -2931,23 +3311,23 @@ export default function AdminPage() {
           {tab === 'managers' && isOwner && (
             <div className="space-y-5">
               {/* Independent Username + Password Cloud Managers */}
-              <div className="rounded-3xl border border-black/[0.06] bg-white p-5">
+              <div className={`${GLASS_CARD} p-5`}>
                 <div className="flex items-start gap-3">
-                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-primary/10 text-primary">
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl border border-white/25 bg-[#800020]/50 text-white">
                     <KeyRound size={20} />
                   </span>
                   <div>
-                    <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">
+                    <h2 className="font-display text-[15px] font-extrabold text-white">
                       إضافة مديرين بصلاحيات سحابية (اسم مستخدم وكلمة مرور)
                     </h2>
-                    <p className="mt-0.5 text-[12px] font-medium text-[#9C8A88]">
+                    <p className="mt-0.5 text-[12px] font-medium text-white/75">
                       أنشئ حساب دخول سحابي مستقل لكل مدير باسم مستخدم وكلمة مرور ليتمكن من الدخول وإدارة المتجر من أي جهاز مباشرة.
                     </p>
                   </div>
                 </div>
 
                 {credMgrError && (
-                  <div className="mt-4 space-y-2 rounded-2xl border border-primary/25 bg-primary/5 px-4 py-3 text-[12px] font-bold text-primary">
+                  <div className="mt-4 space-y-2 rounded-2xl border border-red-400/40 bg-[#800020]/45 px-4 py-3 text-[12px] font-bold text-white">
                     <p>{credMgrError}</p>
                   </div>
                 )}
@@ -2957,7 +3337,7 @@ export default function AdminPage() {
                     value={newCredMgrName}
                     onChange={(e) => setNewCredMgrName(e.target.value)}
                     placeholder="اسم المدير (مثال: أحمد)"
-                    className="rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-4 py-2.5 text-[13px] font-medium sm:col-span-3"
+                    className={`${GLASS_INPUT} sm:col-span-3`}
                   />
                   <input
                     required
@@ -2965,7 +3345,7 @@ export default function AdminPage() {
                     onChange={(e) => setNewCredMgrUsername(e.target.value)}
                     placeholder="البريد الإلكتروني أو اسم المستخدم"
                     dir="ltr"
-                    className="rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-4 py-2.5 text-right text-[13px] font-medium sm:col-span-3"
+                    className={`${GLASS_INPUT} text-right sm:col-span-3`}
                   />
                   <input
                     type="password"
@@ -2974,12 +3354,12 @@ export default function AdminPage() {
                     onChange={(e) => setNewCredMgrPass(e.target.value)}
                     placeholder="كلمة المرور (8 أحرف+)"
                     dir="ltr"
-                    className="rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-4 py-2.5 text-right text-[13px] font-medium sm:col-span-2"
+                    className={`${GLASS_INPUT} text-right sm:col-span-2`}
                   />
                   <select
                     value={newCredMgrRole}
                     onChange={(e) => setNewCredMgrRole(e.target.value === 'owner' ? 'owner' : 'manager')}
-                    className="rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[12.5px] font-bold text-[#1a1818] sm:col-span-2"
+                    className={`${GLASS_SELECT} sm:col-span-2`}
                   >
                     <option value="manager">مدير متجر</option>
                     <option value="owner">مالك كامل</option>
@@ -2987,41 +3367,41 @@ export default function AdminPage() {
                   <button
                     type="submit"
                     disabled={credMgrBusy}
-                    className="inline-flex h-11 items-center justify-center gap-1.5 rounded-2xl bg-primary px-4 text-[13px] font-extrabold text-white transition hover:bg-primary-hover disabled:opacity-60 sm:col-span-2"
+                    className={`${GLASS_BTN_SKY} h-11 px-4 text-[13px] sm:col-span-2`}
                   >
                     <Plus size={16} />
                     <span>{credMgrBusy ? 'جارٍ الربط...' : 'إضافة / ربط'}</span>
                   </button>
                 </form>
 
-                <div className="mt-5 divide-y divide-black/[0.05]">
+                <div className="mt-5 divide-y divide-white/15">
                   {credentialManagers.length === 0 ? (
-                    <p className="py-5 text-center text-[12.5px] font-medium text-[#9C8A88]">
+                    <p className="py-5 text-center text-[12.5px] font-medium text-white/60">
                       لم يتم إنشاء حسابات مديرين باسم مستخدم بعد.
                     </p>
                   ) : (
                     credentialManagers.map((mgr) => (
                       <div key={mgr.uid} className="flex flex-wrap items-center justify-between gap-3 py-3">
                         <div className="flex items-center gap-3">
-                          <span className="grid h-10 w-10 place-items-center rounded-xl bg-primary/10 text-primary">
+                          <span className="grid h-10 w-10 place-items-center rounded-xl border border-white/25 bg-[#800020]/50 text-white">
                             <Shield size={17} />
                           </span>
                           <div>
                             <div className="flex items-center gap-2">
-                              <p className="font-display text-[13.5px] font-extrabold text-[#1a1818]">
+                              <p className="font-display text-[13.5px] font-extrabold text-white">
                                 {mgr.name || mgr.username}
                               </p>
                               <span
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
                                   mgr.active
-                                    ? 'bg-emerald-500/10 text-emerald-700'
-                                    : 'bg-stone-200 text-stone-600'
+                                    ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
+                                    : 'border-white/15 bg-white/10 text-white/60'
                                 }`}
                               >
                                 {mgr.active ? 'مفعّل' : 'موقوف'}
                               </span>
                             </div>
-                            <p className="text-[11.5px] font-medium text-[#8C7A78]" dir="ltr">
+                            <p className="text-[11.5px] font-medium text-white/60" dir="ltr">
                               @{mgr.username}
                             </p>
                           </div>
@@ -3037,7 +3417,7 @@ export default function AdminPage() {
                                 notify('تعذّر تحديث حالة المدير');
                               }
                             }}
-                            className="rounded-xl border border-black/10 bg-[#FBF6F5] px-3 py-1.5 text-[11.5px] font-bold text-[#1a1818] hover:border-primary/35"
+                            className={`${GLASS_BTN_GHOST} rounded-xl px-3 py-1.5 text-[11.5px]`}
                           >
                             {mgr.active ? 'إيقاف' : 'تفعيل'}
                           </button>
@@ -3051,7 +3431,7 @@ export default function AdminPage() {
                                 notify('تعذّر حذف المدير');
                               }
                             }}
-                            className="inline-flex items-center gap-1 rounded-xl border border-primary/20 px-3 py-1.5 text-[11.5px] font-bold text-primary hover:bg-primary/10"
+                            className="inline-flex items-center gap-1 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-1.5 text-[11.5px] font-bold text-rose-300 transition hover:bg-rose-500/20"
                           >
                             <Trash2 size={13} />
                             <span>حذف</span>
@@ -3067,22 +3447,22 @@ export default function AdminPage() {
 
           {/* 9. OWNER LOGIN CREDENTIALS TAB */}
           {tab === 'security' && isOwner && (
-            <div className="rounded-3xl border border-black/[0.06] bg-white p-5 md:p-6">
-              <h2 className="font-display text-[15px] font-extrabold text-[#1a1818]">
+            <div className={`${GLASS_CARD} p-5 md:p-6`}>
+              <h2 className="font-display text-[15px] font-extrabold text-white">
                 بيانات دخول المالك السحابية (اسم المستخدم وكلمة المرور)
               </h2>
-              <p className="mt-1 text-[12px] font-medium text-[#9C8A88]">
+              <p className="mt-1 text-[12px] font-medium text-white/60">
                 تُحفظ هذه البيانات مركزيًا في Appwrite Cloud Auth، بحيث يمكنك الدخول بها من أي هاتف أو كمبيوتر أو متصفح.
               </p>
 
               {credsError && (
-                <div className="mt-4 space-y-2 rounded-2xl border border-primary/25 bg-primary/5 px-4 py-3 text-[12.5px] font-bold text-primary">
+                <div className="mt-4 space-y-2 rounded-2xl border border-rose-500/35 bg-rose-500/15 px-4 py-3 text-[12.5px] font-bold text-rose-200">
                   <p>{credsError}</p>
                 </div>
               )}
 
               {credsSuccess && (
-                <div className="mt-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-[12.5px] font-bold text-emerald-800">
+                <div className="mt-4 flex items-center gap-2 rounded-2xl border border-emerald-400/35 bg-emerald-500/15 px-4 py-3 text-[12.5px] font-bold text-emerald-200">
                   <Check size={16} className="shrink-0" />
                   <span>{credsSuccess}</span>
                 </div>
@@ -3090,7 +3470,7 @@ export default function AdminPage() {
 
               <form onSubmit={handleUpdateCredentials} className="mt-4 max-w-md space-y-3.5">
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                     كلمة المرور الحالية
                   </label>
                   <input
@@ -3101,12 +3481,12 @@ export default function AdminPage() {
                     onChange={(e) => setCurrPass(e.target.value)}
                     placeholder="••••••••"
                     dir="ltr"
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3.5 py-2.5 text-right text-[13px] font-medium focus:border-primary/40 focus:bg-white focus:outline-none"
+                    className={`${GLASS_INPUT} text-right`}
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                     اسم المستخدم الجديد (3 أحرف على الأقل)
                   </label>
                   <input
@@ -3116,12 +3496,12 @@ export default function AdminPage() {
                     onChange={(e) => setNewOwnerUser(e.target.value)}
                     placeholder="مثال: owner_newtech"
                     dir="ltr"
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3.5 py-2.5 text-right text-[13px] font-medium focus:border-primary/40 focus:bg-white focus:outline-none"
+                    className={`${GLASS_INPUT} text-right`}
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                     كلمة المرور الجديدة (8 أحرف على الأقل)
                   </label>
                   <input
@@ -3132,12 +3512,12 @@ export default function AdminPage() {
                     onChange={(e) => setNewOwnerPass(e.target.value)}
                     placeholder="••••••••"
                     dir="ltr"
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3.5 py-2.5 text-right text-[13px] font-medium focus:border-primary/40 focus:bg-white focus:outline-none"
+                    className={`${GLASS_INPUT} text-right`}
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                     تأكيد كلمة المرور الجديدة
                   </label>
                   <input
@@ -3148,14 +3528,14 @@ export default function AdminPage() {
                     onChange={(e) => setConfirmOwnerPass(e.target.value)}
                     placeholder="••••••••"
                     dir="ltr"
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3.5 py-2.5 text-right text-[13px] font-medium focus:border-primary/40 focus:bg-white focus:outline-none"
+                    className={`${GLASS_INPUT} text-right`}
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={credsBusy}
-                  className="inline-flex h-11 items-center gap-2 rounded-2xl bg-primary px-5 text-[13px] font-extrabold text-white shadow-[0_12px_24px_-14px_rgba(224,69,80,0.85)] transition hover:bg-primary-hover disabled:opacity-60"
+                  className={`${GLASS_BTN_SKY} h-11 px-5 text-[13px]`}
                 >
                   <Save size={16} />
                   <span>{credsBusy ? 'جارٍ الحفظ سحابيًا...' : 'حفظ بيانات الدخول السحابية'}</span>
@@ -3169,20 +3549,20 @@ export default function AdminPage() {
       {/* Product Add/Edit Modal */}
       {editingProduct && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
           onClick={(e) => {
             if (e.target === e.currentTarget) setEditingProduct(null);
           }}
         >
-          <div className="max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl md:p-6">
+          <div className="glass-card max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-white/20 bg-[#160509]/95 p-5 text-white shadow-2xl backdrop-blur-2xl md:p-6">
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg font-extrabold text-[#1a1818]">
+              <h3 className="font-display text-lg font-extrabold text-white">
                 {editingProduct.id ? 'تعديل المنتج' : 'منتج جديد'}
               </h3>
               <button
                 type="button"
                 onClick={() => setEditingProduct(null)}
-                className="grid h-9 w-9 place-items-center rounded-xl text-[#9C8A88] hover:bg-black/[0.04]"
+                className="grid h-9 w-9 place-items-center rounded-xl text-white/60 transition hover:bg-white/10 hover:text-white"
               >
                 <X size={18} />
               </button>
@@ -3191,31 +3571,31 @@ export default function AdminPage() {
             <form onSubmit={handleSaveProduct} className="mt-4 space-y-3.5">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">اسم المنتج</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">اسم المنتج</label>
                   <input
                     required
                     value={editingProduct.name || ''}
                     onChange={(e) => setEditingProduct((p) => (p ? { ...p, name: e.target.value } : p))}
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px] font-medium"
+                    className={GLASS_INPUT}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">الكود (SKU)</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">الكود (SKU)</label>
                   <input
                     value={editingProduct.sku || ''}
                     onChange={(e) => setEditingProduct((p) => (p ? { ...p, sku: e.target.value } : p))}
                     dir="ltr"
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-right text-[13px] font-medium"
+                    className={`${GLASS_INPUT} text-right`}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">التصنيف</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">التصنيف</label>
                   <select
                     value={editingProduct.category || ''}
                     onChange={(e) =>
                       setEditingProduct((p) => (p ? { ...p, category: e.target.value } : p))
                     }
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px] font-medium"
+                    className={`${GLASS_SELECT} w-full`}
                   >
                     {categoryOptions.map((c) => (
                       <option key={c.value} value={c.value}>
@@ -3225,7 +3605,7 @@ export default function AdminPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">السعر</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">السعر</label>
                   <input
                     type="number"
                     required
@@ -3233,11 +3613,11 @@ export default function AdminPage() {
                     onChange={(e) =>
                       setEditingProduct((p) => (p ? { ...p, price: Number(e.target.value) } : p))
                     }
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px] font-medium"
+                    className={GLASS_INPUT}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                     السعر قبل الخصم (اختياري)
                   </label>
                   <input
@@ -3248,19 +3628,19 @@ export default function AdminPage() {
                         p ? { ...p, oldPrice: e.target.value ? Number(e.target.value) : null } : p,
                       )
                     }
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px] font-medium"
+                    className={GLASS_INPUT}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">شارة (مثال: أكثر مبيعاً)</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">شارة (مثال: أكثر مبيعاً)</label>
                   <input
                     value={editingProduct.badge || ''}
                     onChange={(e) => setEditingProduct((p) => (p ? { ...p, badge: e.target.value } : p))}
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px] font-medium"
+                    className={GLASS_INPUT}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">التقييم العام (من 5)</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">التقييم العام (من 5)</label>
                   <input
                     type="number"
                     step="0.1"
@@ -3272,14 +3652,14 @@ export default function AdminPage() {
                       const clamped = e.target.value === '' ? 0 : Number.isFinite(val) ? Math.min(5, Math.max(0, val)) : 0;
                       setEditingProduct((p) => (p ? { ...p, rating: clamped } : p));
                     }}
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px] font-medium"
+                    className={GLASS_INPUT}
                   />
                 </div>
-                <div className="sm:col-span-2 rounded-2xl border border-amber-200/70 bg-amber-50/50 p-3">
+                <div className="sm:col-span-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <p className="text-[12px] font-extrabold text-[#1a1818]">تقييم المالك للمنتج</p>
-                      <p className="text-[11px] font-medium text-[#8C7A78]">
+                      <p className="text-[12px] font-extrabold text-amber-200">تقييم المالك للمنتج</p>
+                      <p className="text-[11px] font-medium text-white/65">
                         اختر عدد النجوم لتحديد تقييم المالك الذي يظهر للعملاء
                       </p>
                     </div>
@@ -3291,7 +3671,7 @@ export default function AdminPage() {
                         }
                         size={20}
                       />
-                      <span className="text-[12px] font-extrabold text-amber-800 tabular-nums">
+                      <span className="text-[12px] font-extrabold text-amber-300 tabular-nums">
                         {editingProduct.ownerRating ? `${editingProduct.ownerRating}/5` : 'غير محدد'}
                       </span>
                     </div>
@@ -3300,29 +3680,29 @@ export default function AdminPage() {
               </div>
 
               <div>
-                <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">الوصف</label>
+                <label className="mb-1 block text-[11.5px] font-bold text-white/70">الوصف</label>
                 <textarea
                   rows={3}
                   value={editingProduct.desc || ''}
                   onChange={(e) => setEditingProduct((p) => (p ? { ...p, desc: e.target.value } : p))}
-                  className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px] font-medium"
+                  className={GLASS_INPUT}
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                   المواصفات (كل سطر ميزة)
                 </label>
                 <textarea
                   rows={3}
                   value={prodFeaturesText}
                   onChange={(e) => setProdFeaturesText(e.target.value)}
-                  className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px] font-medium"
+                  className={GLASS_INPUT}
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                   صور المنتج (أول صورة هي الرئيسية — اضغط على أي صورة لجعلها الرئيسية)
                 </label>
                 <div className="flex flex-wrap gap-2">
@@ -3330,7 +3710,7 @@ export default function AdminPage() {
                     <div
                       key={`${img.slice(0, 32)}-${i}`}
                       className={`relative h-20 w-20 overflow-hidden rounded-xl border-2 ${
-                        i === 0 ? 'border-primary' : 'border-black/10'
+                        i === 0 ? 'border-[#dc2626]' : 'border-white/20'
                       }`}
                     >
                       <button
@@ -3350,7 +3730,7 @@ export default function AdminPage() {
                         <img src={img} alt="" className="h-full w-full object-cover" />
                       </button>
                       {i === 0 && (
-                        <span className="absolute bottom-0 inset-x-0 bg-primary/90 text-center text-[9px] font-extrabold text-white">
+                        <span className="absolute inset-x-0 bottom-0 bg-[#800020]/95 text-center text-[9px] font-extrabold text-white">
                           رئيسية
                         </span>
                       )}
@@ -3361,7 +3741,7 @@ export default function AdminPage() {
                             p ? { ...p, images: (p.images || []).filter((_, idx) => idx !== i) } : p,
                           )
                         }
-                        className="absolute right-0.5 top-0.5 grid h-5 w-5 place-items-center rounded-full bg-black/70 text-white"
+                        className="absolute right-0.5 top-0.5 grid h-5 w-5 place-items-center rounded-full bg-black/75 text-white hover:bg-[#dc2626]"
                       >
                         <X size={11} />
                       </button>
@@ -3374,7 +3754,7 @@ export default function AdminPage() {
                     onChange={(e) => setNewImageUrl(e.target.value)}
                     placeholder="أو الصق رابط صورة…"
                     dir="ltr"
-                    className="flex-1 rounded-xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2 text-right text-[12px]"
+                    className={`${GLASS_INPUT_COMPACT} flex-1 text-right`}
                   />
                   <button
                     type="button"
@@ -3385,11 +3765,11 @@ export default function AdminPage() {
                       );
                       setNewImageUrl('');
                     }}
-                    className="rounded-xl bg-[#1a1818] px-3 py-2 text-[12px] font-bold text-white"
+                    className={`${GLASS_BTN_GHOST} rounded-xl px-3 py-2 text-[12px]`}
                   >
                     إضافة رابط
                   </button>
-                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-[12px] font-extrabold text-primary hover:bg-primary/10">
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-white/25 bg-[#800020]/60 px-3 py-2 text-[12px] font-extrabold text-white transition hover:bg-[#b91c1c]">
                     <Upload size={13} />
                     <span>رفع صور</span>
                     <input
@@ -3406,14 +3786,14 @@ export default function AdminPage() {
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="submit"
-                  className="flex-1 rounded-2xl bg-primary py-3 text-[13px] font-extrabold text-white hover:bg-primary-hover"
+                  className={`${GLASS_BTN_EMERALD} flex-1 py-3 text-[13px]`}
                 >
                   حفظ المنتج
                 </button>
                 <button
                   type="button"
                   onClick={() => setEditingProduct(null)}
-                  className="rounded-2xl border border-black/10 px-5 py-3 text-[13px] font-bold text-[#5B5150]"
+                  className={`${GLASS_BTN_GHOST} px-5 py-3 text-[13px]`}
                 >
                   إلغاء
                 </button>
@@ -3426,35 +3806,35 @@ export default function AdminPage() {
       {/* Category Add/Edit Modal */}
       {editingCategory && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
           onClick={(e) => {
             if (e.target === e.currentTarget) setEditingCategory(null);
           }}
         >
-          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl md:p-6">
+          <div className="glass-card max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/20 bg-[#160509]/95 p-5 text-white shadow-2xl backdrop-blur-2xl md:p-6">
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg font-extrabold text-[#1a1818]">
+              <h3 className="font-display text-lg font-extrabold text-white">
                 {editingCategory.id ? 'تعديل التصنيف' : 'تصنيف جديد'}
               </h3>
               <button
                 type="button"
                 onClick={() => setEditingCategory(null)}
-                className="grid h-9 w-9 place-items-center rounded-xl text-[#9C8A88] hover:bg-black/[0.04]"
+                className="grid h-9 w-9 place-items-center rounded-xl text-white/60 transition hover:bg-white/10 hover:text-white"
               >
                 <X size={18} />
               </button>
             </div>
             <form onSubmit={handleSaveCategory} className="mt-4 space-y-3">
               {/* Category Image Picker */}
-              <div className="rounded-2xl border border-black/[0.06] bg-[#FBF6F5] p-3.5">
-                <label className="mb-2 block text-[11.5px] font-bold text-[#5B5150]">صورة القسم</label>
+              <div className={`${GLASS_SUBCARD} p-3.5`}>
+                <label className="mb-2 block text-[11.5px] font-bold text-white/75">صورة القسم</label>
                 <div className="flex items-center gap-3">
-                  <span className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-white text-primary ring-1 ring-black/[0.08]">
+                  <span className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-2xl border border-white/20 bg-[#800020]/45 text-white">
                     <CategoryIcon category={editingCategory} size={22} />
                   </span>
                   <div className="flex-1 space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-primary px-3 py-1.5 text-[11.5px] font-extrabold text-white">
+                      <label className={`${GLASS_BTN_SKY} cursor-pointer rounded-xl px-3 py-1.5 text-[11.5px]`}>
                         <Upload size={13} />
                         <span>رفع صورة للقسم</span>
                         <input
@@ -3470,7 +3850,7 @@ export default function AdminPage() {
                           onClick={() =>
                             setEditingCategory((c) => (c ? { ...c, iconImage: '' } : c))
                           }
-                          className="rounded-xl border border-black/10 bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#5B5150]"
+                          className={`${GLASS_BTN_GHOST} rounded-xl px-2.5 py-1.5 text-[11px]`}
                         >
                           حذف الصورة
                         </button>
@@ -3483,35 +3863,35 @@ export default function AdminPage() {
                       }
                       placeholder="أو الصق رابط صورة القسم..."
                       dir="ltr"
-                      className="w-full rounded-xl border border-black/[0.08] bg-white px-3 py-1.5 text-right text-[12px]"
+                      className={`${GLASS_INPUT_COMPACT} w-full py-1.5 text-right`}
                     />
                   </div>
                 </div>
               </div>
 
               <div>
-                <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">اسم التصنيف</label>
+                <label className="mb-1 block text-[11.5px] font-bold text-white/70">اسم التصنيف</label>
                 <input
                   required
                   value={editingCategory.label || ''}
                   onChange={(e) =>
                     setEditingCategory((c) => (c ? { ...c, label: e.target.value } : c))
                   }
-                  className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px]"
+                  className={GLASS_INPUT}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">وصف مختصر</label>
+                <label className="mb-1 block text-[11.5px] font-bold text-white/70">وصف مختصر</label>
                 <input
                   value={editingCategory.blurb || ''}
                   onChange={(e) =>
                     setEditingCategory((c) => (c ? { ...c, blurb: e.target.value } : c))
                   }
-                  className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px]"
+                  className={GLASS_INPUT}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">
+                <label className="mb-1 block text-[11.5px] font-bold text-white/70">
                   يتبع قسم رئيسي (اتركه فارغًا للقسم الرئيسي)
                 </label>
                 <select
@@ -3519,7 +3899,7 @@ export default function AdminPage() {
                   onChange={(e) =>
                     setEditingCategory((c) => (c ? { ...c, parent: e.target.value } : c))
                   }
-                  className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px]"
+                  className={`${GLASS_SELECT} w-full`}
                 >
                   <option value="">— قسم رئيسي —</option>
                   {topCategories
@@ -3533,13 +3913,13 @@ export default function AdminPage() {
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">الأيقونة الاحتياطية</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">الأيقونة الاحتياطية</label>
                   <select
                     value={editingCategory.icon || 'other'}
                     onChange={(e) =>
                       setEditingCategory((c) => (c ? { ...c, icon: e.target.value } : c))
                     }
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px]"
+                    className={`${GLASS_SELECT} w-full`}
                   >
                     <option value="headphones">سماعات</option>
                     <option value="amps">أمبليفاير</option>
@@ -3548,28 +3928,28 @@ export default function AdminPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] font-bold text-[#5B5150]">الترتيب</label>
+                  <label className="mb-1 block text-[11.5px] font-bold text-white/70">الترتيب</label>
                   <input
                     type="number"
                     value={editingCategory.order || 1}
                     onChange={(e) =>
                       setEditingCategory((c) => (c ? { ...c, order: Number(e.target.value) } : c))
                     }
-                    className="w-full rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-3 py-2.5 text-[13px]"
+                    className={GLASS_INPUT}
                   />
                 </div>
               </div>
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="submit"
-                  className="flex-1 rounded-2xl bg-primary py-3 text-[13px] font-extrabold text-white"
+                  className={`${GLASS_BTN_EMERALD} flex-1 py-3 text-[13px]`}
                 >
                   حفظ التصنيف
                 </button>
                 <button
                   type="button"
                   onClick={() => setEditingCategory(null)}
-                  className="rounded-2xl border border-black/10 px-5 py-3 text-[13px] font-bold text-[#5B5150]"
+                  className={`${GLASS_BTN_GHOST} px-5 py-3 text-[13px]`}
                 >
                   إلغاء
                 </button>
