@@ -65,6 +65,7 @@ const SESSION_KEYS = {
 
 const FAVORITES_STORAGE_KEY = 'newtech_store_favorites_v1';
 const PUBLIC_CATALOG_CACHE_KEY = 'newtech_public_catalog_cache_v3';
+const LOCAL_CATALOG_PEAK_BACKUP_KEY = 'newtech_local_catalog_backup_v1';
 
 function readLocalStorageJson<T>(key: string, fallback: T): T {
   try {
@@ -111,6 +112,34 @@ function readPublicCatalogCache(): CachedPublicCatalog | null {
   }
 }
 
+function readPeakLocalCatalogBackup(): CachedPublicCatalog | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(LOCAL_CATALOG_PEAK_BACKUP_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as CachedPublicCatalog;
+  } catch {
+    return null;
+  }
+}
+
+function preservePeakLocalCatalog(data: Omit<CachedPublicCatalog, 'ts'>) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (!Array.isArray(data.products) || data.products.length === 0) return;
+    const existing = readPeakLocalCatalogBackup();
+    const existingCount = Array.isArray(existing?.products) ? existing.products.length : 0;
+    if (data.products.length >= existingCount) {
+      localStorage.setItem(
+        LOCAL_CATALOG_PEAK_BACKUP_KEY,
+        JSON.stringify({ ts: Date.now(), ...data }),
+      );
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function writePublicCatalogCache(data: Omit<CachedPublicCatalog, 'ts'>) {
   try {
     if (typeof localStorage === 'undefined') return;
@@ -118,6 +147,7 @@ function writePublicCatalogCache(data: Omit<CachedPublicCatalog, 'ts'>) {
       PUBLIC_CATALOG_CACHE_KEY,
       JSON.stringify({ ts: Date.now(), ...data }),
     );
+    preservePeakLocalCatalog(data);
   } catch {
     // Ignore storage quota errors
   }
@@ -301,6 +331,11 @@ interface StoreContextValue {
   restoreCloudBackup: (backupId: string) => Promise<{ productsRestored: number; categoriesRestored: number }>;
   importBackupPayload: (rawJson: unknown) => Promise<{ productsRestored: number; categoriesRestored: number }>;
   downloadCloudBackup: (backupId?: string) => Promise<void>;
+  cachedCatalogBackupInfo: {
+    productsCount: number;
+    categoriesCount: number;
+    cachedAt: string | null;
+  };
   getAdminAuthHeader: () => Promise<string | null>;
   dataProvider: 'appwrite';
   resetAllData: () => Promise<void>;
@@ -581,8 +616,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => writeLocalStorageJson(SESSION_KEYS.orders, customerOrders), [customerOrders]);
   useEffect(() => writeLocalStorageJson(SESSION_KEYS.profile, profile), [profile]);
 
-  // Clear legacy localStorage catalog cache copies
+  // Lock in peak local catalog snapshot & clear legacy v1/v2 cache copies
   useEffect(() => {
+    if (cachedCatalogInit?.products?.length) {
+      preservePeakLocalCatalog({
+        settings: cachedCatalogInit.settings,
+        categories: cachedCatalogInit.categories || [],
+        products: cachedCatalogInit.products,
+      });
+    }
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem('newtech_public_catalog_cache_v1');
@@ -591,7 +633,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore
     }
-  }, []);
+  }, [cachedCatalogInit]);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -1199,16 +1241,95 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [getAdminAuthHeader, notify],
   );
 
+  const resolveRichestLocalCatalog = useCallback(() => {
+    const publicCache = readPublicCatalogCache();
+    const peakCache = readPeakLocalCatalogBackup();
+
+    const candidates: Array<{
+      settings: StoreSettings | null;
+      categories: Category[];
+      products: Product[];
+      ts: number | null;
+    }> = [
+      {
+        settings,
+        categories: sortedCategories,
+        products,
+        ts: Date.now(),
+      },
+      {
+        settings: publicCache?.settings ? { ...initialSettings, ...publicCache.settings } : null,
+        categories: Array.isArray(publicCache?.categories) ? publicCache.categories : [],
+        products: Array.isArray(publicCache?.products) ? publicCache.products : [],
+        ts: typeof publicCache?.ts === 'number' ? publicCache.ts : null,
+      },
+      {
+        settings: peakCache?.settings ? { ...initialSettings, ...peakCache.settings } : null,
+        categories: Array.isArray(peakCache?.categories) ? peakCache.categories : [],
+        products: Array.isArray(peakCache?.products) ? peakCache.products : [],
+        ts: typeof peakCache?.ts === 'number' ? peakCache.ts : null,
+      },
+    ];
+
+    let bestProdSource = candidates[0];
+    let bestCatSource = candidates[0];
+    for (const c of candidates) {
+      if (c.products.length > bestProdSource.products.length) {
+        bestProdSource = c;
+      }
+      if (c.categories.length > bestCatSource.categories.length) {
+        bestCatSource = c;
+      }
+    }
+
+    const bestSettings =
+      (hasCloudSettingsRef.current ? settings : null) ||
+      bestProdSource.settings ||
+      publicCache?.settings ||
+      peakCache?.settings ||
+      settings;
+
+    return {
+      settings: sanitizeSettingsForCloud(bestSettings),
+      categories: [...bestCatSource.categories]
+        .sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
+        .map(sanitizeCategoryForCloud),
+      products: sortProductsForDisplay(bestProdSource.products).map(sanitizeProductForCloud),
+      cachedAt: bestProdSource.ts ? new Date(bestProdSource.ts).toISOString() : null,
+    };
+  }, [settings, sortedCategories, products]);
+
+  const cachedCatalogBackupInfo = useMemo(() => {
+    const resolved = resolveRichestLocalCatalog();
+    return {
+      productsCount: resolved.products.length,
+      categoriesCount: resolved.categories.length,
+      cachedAt: resolved.cachedAt,
+    };
+  }, [resolveRichestLocalCatalog]);
+
   const downloadCloudBackup = useCallback(
     async (backupId?: string) => {
+      const resolved = resolveRichestLocalCatalog();
+      if (resolved.products.length === 0 && resolved.categories.length === 0) {
+        notify('لا توجد منتجات محفوظة في كاش هذا المتصفح حاليًا');
+        return;
+      }
+
       const filenameStamp = backupId || new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
       const payload: Record<string, unknown> = {
         version: 3,
         provider: DATA_PROVIDER,
+        source: 'browser-cache',
         exportedAt: new Date().toISOString(),
-        settings: sanitizeSettingsForCloud(settings),
-        categories: sortedCategories.map(sanitizeCategoryForCloud),
-        products: products.map(sanitizeProductForCloud),
+        cacheSavedAt: resolved.cachedAt,
+        counts: {
+          products: resolved.products.length,
+          categories: resolved.categories.length,
+        },
+        settings: resolved.settings,
+        categories: resolved.categories,
+        products: resolved.products,
         ...(adminSession?.role === 'owner'
           ? {
               orders: adminOrders,
@@ -1222,17 +1343,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `newtech-backup-${filenameStamp}.json`;
+      a.download = `newtech-backup-${resolved.products.length}-products-${filenameStamp}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      notify('تم تنزيل النسخة الاحتياطية الكاملة بصيغة JSON');
+      notify(
+        `تم تنزيل نسخة احتياطية تحتوي على ${resolved.products.length} منتج و${resolved.categories.length} قسم بصيغة JSON`,
+      );
     },
     [
-      settings,
-      sortedCategories,
-      products,
+      resolveRichestLocalCatalog,
       adminSession?.role,
       adminOrders,
       managers,
@@ -1749,6 +1870,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       restoreCloudBackup,
       importBackupPayload,
       downloadCloudBackup,
+      cachedCatalogBackupInfo,
       getAdminAuthHeader,
       dataProvider: DATA_PROVIDER,
       resetAllData,
@@ -1816,6 +1938,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       restoreCloudBackup,
       importBackupPayload,
       downloadCloudBackup,
+      cachedCatalogBackupInfo,
       getAdminAuthHeader,
       resetAllData,
     ],

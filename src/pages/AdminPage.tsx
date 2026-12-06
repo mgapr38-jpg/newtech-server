@@ -6,6 +6,7 @@ import {
   Ban,
   Check,
   CreditCard,
+  Download,
   FileText,
   Film,
   GripVertical,
@@ -195,12 +196,15 @@ function AdminAuthGate() {
     settings,
     ownerStatus,
     loginOwner,
+    downloadCloudBackup,
+    cachedCatalogBackupInfo,
     notify,
   } = useStore();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [downloadingCache, setDownloadingCache] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -320,6 +324,42 @@ function AdminAuthGate() {
           </button>
         </form>
 
+        {cachedCatalogBackupInfo.productsCount > 0 && (
+          <div className="mt-5 rounded-2xl border border-amber-300/25 bg-amber-500/10 p-4 text-right">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[12px] font-extrabold text-amber-100">
+                نسخة الطوارئ من كاش المتصفح
+              </span>
+              <span className="rounded-full border border-white/25 bg-white/10 px-2.5 py-0.5 text-[11px] font-extrabold text-white">
+                {cachedCatalogBackupInfo.productsCount} منتج · {cachedCatalogBackupInfo.categoriesCount} قسم
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] font-medium leading-relaxed text-white/75">
+              يمكنك تنزيل نسخة JSON كاملة بالمنتجات والأقسام المحفوظة في كاش هذا المتصفح فورًا دون الحاجة لاتصال Appwrite.
+            </p>
+            <button
+              type="button"
+              disabled={downloadingCache}
+              onClick={async () => {
+                setDownloadingCache(true);
+                try {
+                  await downloadCloudBackup();
+                } finally {
+                  setDownloadingCache(false);
+                }
+              }}
+              className="mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-white/25 bg-white/15 px-3 text-[12.5px] font-extrabold text-white transition hover:bg-white/25 disabled:opacity-50"
+            >
+              <Download size={15} />
+              <span>
+                {downloadingCache
+                  ? 'جارٍ تجهيز الملف...'
+                  : `تنزيل نسخة الكاش الآن (${cachedCatalogBackupInfo.productsCount} منتج)`}
+              </span>
+            </button>
+          </div>
+        )}
+
         <div className="mt-5 text-center">
           <Link
             to="/"
@@ -366,6 +406,7 @@ export default function AdminPage() {
     restoreCloudBackup,
     importBackupPayload,
     downloadCloudBackup,
+    cachedCatalogBackupInfo,
     getAdminAuthHeader,
     resetAllData,
   } = useStore();
@@ -381,6 +422,8 @@ export default function AdminPage() {
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [importingJsonBackup, setImportingJsonBackup] = useState(false);
+  const jsonBackupFileRef = useRef<HTMLInputElement | null>(null);
   const [restoreBusyId, setRestoreBusyId] = useState<string | null>(null);
   const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
   const [appwriteStatus, setAppwriteStatus] = useState<AppwriteServerStatus | null>(null);
@@ -2010,49 +2053,105 @@ export default function AdminPage() {
           {/* 5. PAGE CONTENT & BACKGROUND IMAGES TAB */}
           {tab === 'content' && (
             <div className="space-y-4">
-              {/* Emergency Auto-Backup Restore Card */}
+              {/* Emergency Cache Export & Auto-Backup Restore Card */}
               <div className="glass-card rounded-2xl border border-white/20 bg-gradient-to-br from-[#800020]/35 via-white/10 to-[#450a0a]/60 p-5 backdrop-blur-xl shadow-[0_20px_50px_-20px_rgba(0,0,0,0.75)] transition-all duration-300 hover:-translate-y-0.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="font-display text-[14px] font-extrabold text-white">
-                      استعادة النسخة الاحتياطية التلقائية الأخيرة (الطوارئ)
-                    </h3>
-                    <p className="mt-0.5 text-[11.5px] font-medium text-white/75">
-                      يتم أخذ نسخة احتياطية مشفرة تلقائيًا في الخلفية مع كل تعديل في المتجر. يمكنك الاستعادة الفورية في حال الطوارئ.
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-display text-[14px] font-extrabold text-white">
+                        النسخ الاحتياطي من الكاش واستعادة الطوارئ
+                      </h3>
+                      <span className="rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-[11px] font-extrabold text-white">
+                        {cachedCatalogBackupInfo.productsCount} منتج · {cachedCatalogBackupInfo.categoriesCount} قسم
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11.5px] font-medium text-white/75">
+                      نزّل ملف JSON كامل بالمنتجات والأقسام والإعدادات من كاش المتصفح فورًا (دون الحاجة لاتصال Appwrite)، أو استعد نسخة محفوظة.
                     </p>
                   </div>
-                  {backups.filter((b) => b.trigger === 'auto')[0] ? (
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      disabled={backupBusy}
                       onClick={async () => {
-                        const latestAuto = backups.filter((b) => b.trigger === 'auto')[0];
-                        if (!latestAuto) {
-                          notify('لا توجد نسخة تلقائية متاحة بعد');
-                          return;
-                        }
-                        if (
-                          window.confirm(
-                            `هل أنت متأكد من استعادة النسخة التلقائية المؤرخة في ${new Date(
-                              latestAuto.createdAt,
-                            ).toLocaleString('ar-EG')}؟`,
-                          )
-                        ) {
-                          try {
-                            await restoreCloudBackup(latestAuto.id);
-                            notify('تمت استعادة النسخة الاحتياطية التلقائية بنجاح');
-                          } catch (err) {
-                            notify(formatAppwriteUiError(err, 'تعذّرت استعادة النسخة'));
-                          }
+                        setBackupBusy(true);
+                        try {
+                          await downloadCloudBackup();
+                        } finally {
+                          setBackupBusy(false);
                         }
                       }}
                       className={`${GLASS_BTN_CRIMSON} h-10 px-4 text-[12.5px]`}
                     >
-                      <RotateCcw size={15} />
-                      <span>استعادة آخر نسخة تلقائية</span>
+                      <Download size={15} />
+                      <span>
+                        {backupBusy
+                          ? 'جارٍ التنزيل...'
+                          : `تنزيل نسخة الكاش (${cachedCatalogBackupInfo.productsCount} منتج)`}
+                      </span>
                     </button>
-                  ) : (
-                    <span className="text-[12px] font-bold text-white/60">لا توجد نسخ تلقائية محفوظة بعد</span>
-                  )}
+
+                    <input
+                      ref={jsonBackupFileRef}
+                      type="file"
+                      accept="application/json,.json"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setImportingJsonBackup(true);
+                        try {
+                          const text = await file.text();
+                          await importBackupPayload(text);
+                        } catch (err) {
+                          notify(formatAppwriteUiError(err, 'تعذّر استيراد ملف النسخة الاحتياطية'));
+                        } finally {
+                          setImportingJsonBackup(false);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={importingJsonBackup}
+                      onClick={() => jsonBackupFileRef.current?.click()}
+                      className={`${GLASS_BTN_GHOST} h-10 px-3.5 text-[12px]`}
+                    >
+                      <Upload size={14} />
+                      <span>{importingJsonBackup ? 'جارٍ الاستيراد...' : 'استيراد ملف JSON'}</span>
+                    </button>
+
+                    {backups.filter((b) => b.trigger === 'auto')[0] && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const latestAuto = backups.filter((b) => b.trigger === 'auto')[0];
+                          if (!latestAuto) {
+                            notify('لا توجد نسخة تلقائية متاحة بعد');
+                            return;
+                          }
+                          if (
+                            window.confirm(
+                              `هل أنت متأكد من استعادة النسخة التلقائية المؤرخة في ${new Date(
+                                latestAuto.createdAt,
+                              ).toLocaleString('ar-EG')}؟`,
+                            )
+                          ) {
+                            try {
+                              await restoreCloudBackup(latestAuto.id);
+                              notify('تمت استعادة النسخة الاحتياطية التلقائية بنجاح');
+                            } catch (err) {
+                              notify(formatAppwriteUiError(err, 'تعذّرت استعادة النسخة'));
+                            }
+                          }
+                        }}
+                        className={`${GLASS_BTN_GHOST} h-10 px-3.5 text-[12px]`}
+                      >
+                        <RotateCcw size={14} />
+                        <span>استعادة آخر نسخة سحابية تلقائية</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
