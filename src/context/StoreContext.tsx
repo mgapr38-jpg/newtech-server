@@ -11,6 +11,7 @@ import {
   DATA_PROVIDER,
   appwriteAccount,
   formatAppwriteErrorForUser,
+  isAppwriteBandwidthOrQuotaError,
   usernameToAppwriteAdminEmail,
 } from '../lib/appwrite';
 import {
@@ -675,25 +676,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [notify, refreshStorageStatus]);
 
-  // Public catalog loader: Appwrite Cloud first + /api/store/public + /catalog-fallback.json offline resilience
+  // Public catalog loader: instant /catalog-fallback.json when local cache is empty + live Appwrite Cloud sync + /api/store/public fallback
   useEffect(() => {
     let cancelled = false;
+    let hasAppliedLiveCloud = false;
 
-    const applyStaticFallbackIfEmpty = async () => {
+    const applyStaticFallbackIfEmpty = async (): Promise<boolean> => {
       try {
         const resp = await fetch('/catalog-fallback.json', { cache: 'no-cache' });
-        if (!resp.ok || cancelled) return;
+        if (!resp.ok || cancelled || hasAppliedLiveCloud) return false;
         const fb = (await resp.json()) as {
           settings?: Partial<StoreSettings>;
           categories?: Category[];
           products?: Product[];
         };
-        if (cancelled) return;
+        if (cancelled || hasAppliedLiveCloud) return false;
         const fbSettings = fb.settings ? { ...initialSettings, ...fb.settings } : null;
         const fbCats = Array.isArray(fb.categories)
           ? [...fb.categories].sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
           : [];
         const fbProds = Array.isArray(fb.products) ? sortProductsNewestFirst(fb.products) : [];
+        if (!fbProds.length && !fbCats.length && !fbSettings) return false;
         if (fbSettings && !hasCloudSettingsRef.current) {
           setSettings((prev) => ({ ...prev, ...fbSettings }));
         }
@@ -703,21 +706,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (fbProds.length) {
           setProducts((prev) => (prev.length > 0 ? prev : fbProds));
         }
+        setCloudSyncState((prev) => ({
+          ...prev,
+          cloudLoaded: true,
+          hasCloudSettings: prev.hasCloudSettings || Boolean(fbSettings),
+        }));
+        return fbProds.length > 0;
       } catch {
-        // ignore if fallback file missing
+        return false;
       }
     };
 
     const applyServerPublicFallback = async (): Promise<boolean> => {
       try {
         const resp = await fetch('/api/store/public', { cache: 'no-store' });
-        if (!resp.ok || cancelled) return false;
+        if (!resp.ok || cancelled || hasAppliedLiveCloud) return false;
         const data = (await resp.json()) as {
           settings?: Partial<StoreSettings>;
           categories?: Category[];
           products?: Product[];
         };
-        if (cancelled) return false;
+        if (cancelled || hasAppliedLiveCloud) return false;
         const srvSettings = data.settings ? { ...initialSettings, ...data.settings } : null;
         const srvCats = Array.isArray(data.categories)
           ? [...data.categories].sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
@@ -728,19 +737,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           hasCloudSettingsRef.current = true;
           setSettings(srvSettings);
         }
-        if (srvCats.length) setCategories((prev) => (prev.length > 0 ? prev : srvCats));
-        if (srvProds.length) setProducts((prev) => (prev.length > 0 ? prev : srvProds));
-        writePublicCatalogCache({
-          settings: serverCatalogRef.current.settings || srvSettings,
-          categories: serverCatalogRef.current.categories.length ? serverCatalogRef.current.categories : srvCats,
-          products: serverCatalogRef.current.products.length ? serverCatalogRef.current.products : srvProds,
-        });
+        if (srvCats.length) {
+          setCategories((prev) => (prev.length > 0 && srvCats.length < prev.length ? prev : srvCats));
+        }
+        if (srvProds.length) {
+          setProducts((prev) => (prev.length > 0 && srvProds.length < prev.length ? prev : srvProds));
+        }
+        const keepLargerCached = serverCatalogRef.current.products.length > srvProds.length;
+        if (!keepLargerCached) {
+          writePublicCatalogCache({
+            settings: serverCatalogRef.current.settings || srvSettings,
+            categories: serverCatalogRef.current.categories.length ? serverCatalogRef.current.categories : srvCats,
+            products: srvProds,
+          });
+        }
         setCloudSyncState((prev) => ({
           ...prev,
           cloudLoaded: true,
           hasCloudSettings: Boolean(serverCatalogRef.current.settings || srvSettings),
-          cloudProductsCount: srvProds.length,
-          cloudCategoriesCount: srvCats.length,
+          cloudProductsCount: Math.max(prev.cloudProductsCount, srvProds.length),
+          cloudCategoriesCount: Math.max(prev.cloudCategoriesCount, srvCats.length),
           lastSyncedAt: new Date().toISOString(),
         }));
         return srvProds.length > 0;
@@ -754,6 +770,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       categories: Category[];
       products: Product[];
     }) => {
+      hasAppliedLiveCloud = true;
       const srvSettings = res.settings ? { ...initialSettings, ...res.settings } : null;
       if (srvSettings) {
         hasCloudSettingsRef.current = true;
@@ -781,33 +798,67 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
     };
 
+    // Load /catalog-fallback.json immediately if local cache has no products so slow/unreachable Appwrite never leaves an empty storefront
+    const initialFallbackPromise = !cachedCatalogInit?.products?.length
+      ? applyStaticFallbackIfEmpty()
+      : null;
+
+    let quotaBackoffUntil = 0;
+
     fetchAppwritePublicCatalog()
       .then(async (res) => {
         if (cancelled) return;
-        applyCloudCatalogResult(res);
-        if (!res.products.length) {
-          const recovered = await applyServerPublicFallback();
-          if (!recovered && !cancelled) {
-            await applyStaticFallbackIfEmpty();
-            setCloudSyncState((prev) => ({ ...prev, cloudLoaded: true }));
-          }
+        quotaBackoffUntil = 0;
+        if (res.products.length > 0 || res.categories.length > 0) {
+          applyCloudCatalogResult(res);
+          setCloudSyncState((prev) => ({ ...prev, quotaExceeded: false }));
+          return;
         }
-      })
-      .catch(async () => {
+        const fallbackOk = initialFallbackPromise ? await initialFallbackPromise : await applyStaticFallbackIfEmpty();
         const recovered = await applyServerPublicFallback();
-        if (!recovered) {
+        if (!fallbackOk && !recovered && !cancelled) {
           await applyStaticFallbackIfEmpty();
         }
-        if (!cancelled) setCloudSyncState((prev) => ({ ...prev, cloudLoaded: true }));
+        if (!cancelled) {
+          setCloudSyncState((prev) => ({ ...prev, cloudLoaded: true }));
+        }
+      })
+      .catch(async (err) => {
+        const quotaHit = isAppwriteBandwidthOrQuotaError(err);
+        if (quotaHit) {
+          quotaBackoffUntil = Date.now() + 15 * 60 * 1000;
+        }
+        const fallbackOk = initialFallbackPromise ? await initialFallbackPromise : await applyStaticFallbackIfEmpty();
+        const serverOk = await applyServerPublicFallback();
+        if (!fallbackOk && !serverOk) {
+          await applyStaticFallbackIfEmpty();
+        }
+        if (!cancelled) {
+          setCloudSyncState((prev) => ({
+            ...prev,
+            cloudLoaded: true,
+            quotaExceeded: quotaHit || prev.quotaExceeded,
+          }));
+        }
       });
 
     const reloadFromAppwrite = () => {
+      if (Date.now() < quotaBackoffUntil) return;
       void fetchAppwritePublicCatalog()
         .then((res) => {
           if (cancelled) return;
+          quotaBackoffUntil = 0;
           applyCloudCatalogResult(res);
+          setCloudSyncState((prev) => ({ ...prev, quotaExceeded: false }));
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (isAppwriteBandwidthOrQuotaError(err)) {
+            quotaBackoffUntil = Date.now() + 15 * 60 * 1000;
+            if (!cancelled) {
+              setCloudSyncState((prev) => ({ ...prev, quotaExceeded: true }));
+            }
+          }
+        });
     };
 
     const unsubRealtime = subscribeAppwriteCatalog({

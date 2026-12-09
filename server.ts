@@ -45,6 +45,7 @@ const STORE_DB_PATH = path.join(DATA_DIR, 'store-db.json');
 const OWNER_AUTH_PATH = path.join(DATA_DIR, 'owner-auth.json');
 const PROMO_MEDIA_DIR = path.join(DATA_DIR, 'promo-media');
 const SEED_PATH = path.join(ROOT_DIR, 'src', 'data', 'seedData.json');
+const CATALOG_FALLBACK_PATH = path.join(ROOT_DIR, 'public', 'catalog-fallback.json');
 const BACKUP_SEED_PATH = path.join(ROOT_DIR, 'backups', 'firestore-backup-pre-migration.json');
 
 const RAW_APP_URL = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
@@ -314,7 +315,7 @@ function stripBackupDocId(item: unknown): Record<string, unknown> {
 }
 
 function loadSeedData(): StoreDb {
-  for (const candidatePath of [SEED_PATH, BACKUP_SEED_PATH]) {
+  for (const candidatePath of [CATALOG_FALLBACK_PATH, SEED_PATH, BACKUP_SEED_PATH]) {
     if (!fs.existsSync(candidatePath)) continue;
     try {
       const seed = JSON.parse(fs.readFileSync(candidatePath, 'utf8'));
@@ -500,15 +501,23 @@ function verifySessionToken(token: string): { sub: string; role: 'owner' } | nul
 // Catalog cache: the SERVER reads Appwrite Cloud (at most once per TTL).
 // ---------------------------------------------------------------------------
 const CATALOG_TTL_MS = 10 * 60 * 1000;
-const CATALOG_ERROR_BACKOFF_MS = 2 * 60 * 1000;
+const CATALOG_ERROR_BACKOFF_MS = 5 * 60 * 1000;
+const CATALOG_QUOTA_BACKOFF_MS = 30 * 60 * 1000;
 let catalogSyncedAt = 0;
 let catalogLastErrorAt = 0;
+let catalogLastErrorWasQuota = false;
+let catalogQuotaLoggedOnce = false;
 let catalogSyncPromise: Promise<void> | null = null;
+
+function isAppwriteQuotaMessage(msg: string): boolean {
+  return /bandwidth limit|billing cycle|budget cap|plan limit|quota/i.test(msg);
+}
 
 function syncCatalogFromAppwrite(): Promise<void> {
   const now = Date.now();
   if (now - catalogSyncedAt < CATALOG_TTL_MS) return Promise.resolve();
-  if (now - catalogLastErrorAt < CATALOG_ERROR_BACKOFF_MS) return Promise.resolve();
+  const activeBackoff = catalogLastErrorWasQuota ? CATALOG_QUOTA_BACKOFF_MS : CATALOG_ERROR_BACKOFF_MS;
+  if (now - catalogLastErrorAt < activeBackoff) return Promise.resolve();
   if (catalogSyncPromise) return catalogSyncPromise;
 
   catalogSyncPromise = (async () => {
@@ -527,9 +536,23 @@ function syncCatalogFromAppwrite(): Promise<void> {
       }
       writeStoreDb(db);
       catalogSyncedAt = Date.now();
+      catalogLastErrorWasQuota = false;
+      catalogQuotaLoggedOnce = false;
     } catch (err) {
       catalogLastErrorAt = Date.now();
-      console.warn('Appwrite catalog sync failed; serving last saved copy:', (err as Error)?.message || err);
+      const msg = (err as Error)?.message || String(err);
+      catalogLastErrorWasQuota = isAppwriteQuotaMessage(msg);
+      if (catalogLastErrorWasQuota) {
+        if (!catalogQuotaLoggedOnce) {
+          catalogQuotaLoggedOnce = true;
+          console.log(
+            '[appwrite] Bandwidth quota reached; serving local store copy cleanly for 30m:',
+            msg,
+          );
+        }
+      } else {
+        console.log('[appwrite] Catalog sync paused; serving last saved copy:', msg);
+      }
     } finally {
       catalogSyncPromise = null;
     }
@@ -1780,10 +1803,19 @@ async function startServer() {
   } = { status: 'idle', error: null, result: null };
 
   // --- Appwrite Provisioning, Safe Migration & Encrypted Daily Backup Routes (Owner Only) ---
+  let cachedHealthCheck: { ts: number; quotaHit: boolean; data: Record<string, unknown> } | null = null;
   app.get(
     '/api/appwrite/health',
     asyncHandler(async (_req, res) => {
+      const now = Date.now();
+      const ttl = cachedHealthCheck?.quotaHit ? 15 * 60 * 1000 : 60 * 1000;
+      if (cachedHealthCheck && now - cachedHealthCheck.ts < ttl) {
+        res.json({ ...cachedHealthCheck.data, startupBootstrap: appwriteStartupState });
+        return;
+      }
       const check = await testAppwriteCloudConnection();
+      const quotaHit = Array.isArray(check.errors) && check.errors.some((e) => isAppwriteQuotaMessage(String(e)));
+      cachedHealthCheck = { ts: now, quotaHit, data: check as unknown as Record<string, unknown> };
       res.json({ ...check, startupBootstrap: appwriteStartupState });
     }),
   );
@@ -2225,7 +2257,11 @@ async function startServer() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       appwriteStartupState = { status: 'error', error: msg, result: null };
-      console.warn('[appwrite] Startup auto-bootstrap skipped/failed:', msg);
+      if (isAppwriteQuotaMessage(msg)) {
+        console.log('[appwrite] Startup auto-bootstrap deferred (Appwrite bandwidth quota exceeded); using local store copy.');
+      } else {
+        console.warn('[appwrite] Startup auto-bootstrap skipped/failed:', msg);
+      }
     }
   }
 

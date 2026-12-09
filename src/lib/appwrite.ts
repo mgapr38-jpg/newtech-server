@@ -82,6 +82,16 @@ export async function hydrateAppwriteRuntimeConfig(): Promise<void> {
 
 export { usernameToAppwriteAdminEmail };
 
+export function isAppwriteBandwidthOrQuotaError(error: unknown): boolean {
+  if (!error) return false;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? Number((error as { code?: unknown }).code)
+      : 0;
+  const msg = error instanceof Error ? error.message : String(error);
+  return code === 402 || /bandwidth limit|billing cycle|budget cap|plan limit|quota/i.test(msg);
+}
+
 export function formatAppwriteErrorForUser(error: unknown, fallback = 'حدث خطأ أثناء الاتصال بخدمة Appwrite'): string {
   if (!error) return fallback;
   const code =
@@ -94,6 +104,9 @@ export function formatAppwriteErrorForUser(error: unknown, fallback = 'حدث خ
       : '';
   const msg = error instanceof Error ? error.message : String(error);
 
+  if (isAppwriteBandwidthOrQuotaError(error)) {
+    return 'تم تجاوز حد استهلاك البيانات الشهري (Bandwidth) في Appwrite Cloud حاليًا — يعمل المتجر من النسخة المحفوظة مؤقتًا';
+  }
   if (type === 'user_session_already_exists' || /session is active/i.test(msg)) {
     return 'توجد جلسة تسجيل دخول نشطة حاليًا، يرجى إعادة المحاولة مرة أخرى';
   }
