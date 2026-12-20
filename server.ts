@@ -14,13 +14,20 @@ import {
   APPWRITE_SERVER_CONFIG,
   bootstrapAppwriteOwnerAccount,
   createAppwriteServerServices,
+  deleteAppwriteCategoryFromServer,
   ensureAppwriteSchema,
   fetchAppwriteCatalogSnapshot,
   getAppwriteStatusSummary,
   isAppwriteServerConfigured,
   migrateBackupToAppwrite,
   provisionAppwriteAdminUser,
+  resolveActiveDatabaseId,
+  saveAppwriteSettingsFromServer,
   testAppwriteCloudConnection,
+  updateAppwriteProductsOrderFromServer,
+  uploadMediaBufferToAppwriteStorage,
+  upsertAppwriteCategoryFromServer,
+  upsertAppwriteProductFromServer,
   verifyAppwriteJwtIdentity,
   type BackupMigrationInput,
 } from './server/appwriteAdmin';
@@ -33,6 +40,8 @@ import {
   startAppwriteBackupScheduler,
 } from './server/appwriteBackup';
 import { APPWRITE_COLLECTIONS } from './shared/appwriteSchema';
+import { createPaymentMethodsService } from './server/paymentMethodsService';
+import type { Category, Product, StoreSettings } from './src/types';
 dotenv.config();
 
 // ---------------------------------------------------------------------------
@@ -508,6 +517,32 @@ let catalogLastErrorAt = 0;
 let catalogLastErrorWasQuota = false;
 let catalogQuotaLoggedOnce = false;
 let catalogSyncPromise: Promise<void> | null = null;
+let catalogCacheVersion = Date.now();
+let catalogCacheLastReason = 'startup';
+let catalogCacheUpdatedAt = new Date().toISOString();
+
+function bumpCatalogCacheVersion(reason: string, forceResync = true) {
+  catalogCacheVersion = Math.max(catalogCacheVersion + 1, Date.now());
+  catalogCacheLastReason = String(reason || 'manual').slice(0, 64);
+  catalogCacheUpdatedAt = new Date().toISOString();
+  if (forceResync) {
+    catalogSyncedAt = 0;
+  }
+  return {
+    version: catalogCacheVersion,
+    updatedAt: catalogCacheUpdatedAt,
+    lastReason: catalogCacheLastReason,
+  };
+}
+
+function isAdminHostRequest(req: Request): boolean {
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .split(':')[0]
+    .toLowerCase();
+  return host.startsWith('admin.') || host.startsWith('dashboard.') || host.startsWith('owner.');
+}
 
 function isAppwriteQuotaMessage(msg: string): boolean {
   return /bandwidth limit|billing cycle|budget cap|plan limit|quota/i.test(msg);
@@ -523,17 +558,103 @@ function syncCatalogFromAppwrite(): Promise<void> {
   catalogSyncPromise = (async () => {
     try {
       if (!isAppwriteServerConfigured()) return;
+      await resolveActiveDatabaseId();
       const snap = await fetchAppwriteCatalogSnapshot();
       const db = readStoreDb();
+
+      // Guard against partial snapshot overwriting full 138-product catalog
+      if (snap.products.length === 0 && db.products.length > 0) {
+        catalogSyncedAt = Date.now();
+        return;
+      }
+      if (db.products.length >= 130 && snap.products.length < 130) {
+        console.warn(
+          `[appwrite] Skipping partial snapshot (${snap.products.length} products) to protect full catalog (${db.products.length}).`,
+        );
+        catalogSyncedAt = Date.now();
+        return;
+      }
+
+      const overridesPath = path.resolve(DATA_DIR, 'local-catalog-overrides.json');
+      let parsedOverrides: {
+        trashedProducts?: Array<{ product?: Record<string, unknown> }>;
+        permanentlyExcludedIds?: string[];
+        outOfStockIds?: string[];
+        newYearOffer?: Record<string, unknown>;
+        paymentMethods?: Array<Record<string, unknown>>;
+      } = {};
+      try {
+        if (fs.existsSync(overridesPath)) {
+          parsedOverrides = JSON.parse(fs.readFileSync(overridesPath, 'utf8')) || {};
+        }
+      } catch {
+        parsedOverrides = {};
+      }
+
+      const excludedSet = new Set<string>(
+        [
+          ...(Array.isArray(parsedOverrides.permanentlyExcludedIds) ? parsedOverrides.permanentlyExcludedIds : []),
+          ...(Array.isArray(parsedOverrides.trashedProducts)
+            ? parsedOverrides.trashedProducts.flatMap((t) => [
+                String(t?.product?.id || '').trim(),
+                String(t?.product?.sku || '').trim(),
+              ])
+            : []),
+        ].filter(Boolean),
+      );
+      const oosSet = new Set<string>(
+        (Array.isArray(parsedOverrides.outOfStockIds) ? parsedOverrides.outOfStockIds : [])
+          .map((v) => String(v || '').trim())
+          .filter(Boolean),
+      );
+
       if (snap.settings) {
-        db.settings = { ...db.settings, ...(snap.settings as unknown as Record<string, unknown>) };
+        const mergedSettings: Record<string, unknown> = {
+          ...db.settings,
+          ...(snap.settings as unknown as Record<string, unknown>),
+        };
+        if (parsedOverrides.newYearOffer) {
+          mergedSettings.newYearOffer = parsedOverrides.newYearOffer;
+        }
+        if (Array.isArray(parsedOverrides.paymentMethods) && parsedOverrides.paymentMethods.length > 0) {
+          mergedSettings.paymentMethods = parsedOverrides.paymentMethods;
+        }
+        db.settings = mergedSettings;
       }
       if (snap.categories.length > 0) {
-        db.categories = snap.categories as unknown as Array<Record<string, unknown>>;
+        db.categories = (snap.categories as unknown as Array<Record<string, unknown>>).map((c) => ({
+          ...c,
+          parent: String(c.parent || '').trim(),
+        }));
       }
       if (snap.products.length > 0) {
-        db.products = snap.products as unknown as Array<Record<string, unknown>>;
+        const seen = new Set<string>();
+        const cleanProducts: Array<Record<string, unknown>> = [];
+        for (const raw of snap.products as unknown as Array<Record<string, unknown>>) {
+          const pid = String(raw.id || raw.sku || '').trim();
+          const psku = String(raw.sku || raw.id || '').trim();
+          const key = pid || psku;
+          if (!key || seen.has(key)) continue;
+          if (excludedSet.has(pid) || excludedSet.has(psku)) continue;
+          seen.add(key);
+          const price = Math.max(0, Number(raw.price) || 0);
+          const rawOld =
+            raw.oldPrice !== undefined && raw.oldPrice !== null && String(raw.oldPrice).trim() !== ''
+              ? Number(raw.oldPrice)
+              : NaN;
+          cleanProducts.push({
+            ...raw,
+            id: pid || psku,
+            sku: psku || pid,
+            category: String(raw.category || '').trim() || 'headphones',
+            price,
+            oldPrice: Number.isFinite(rawOld) && rawOld > price ? rawOld : null,
+            outOfStock: Boolean(raw.outOfStock) || oosSet.has(pid) || oosSet.has(psku),
+          });
+        }
+        db.products = cleanProducts;
       }
+
       writeStoreDb(db);
       catalogSyncedAt = Date.now();
       catalogLastErrorWasQuota = false;
@@ -590,6 +711,7 @@ async function resolveAdminIdentity(req: Request): Promise<AuthIdentity | null> 
 }
 
 const requireAdmin = asyncHandler(async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, private');
   const identity = await resolveAdminIdentity(req);
   if (!identity) {
     res.status(401).json({ error: 'غير مصرح بالدخول — يرجى تسجيل الدخول أولًا' });
@@ -600,6 +722,7 @@ const requireAdmin = asyncHandler(async (req, res, next) => {
 });
 
 const requireOwner = asyncHandler(async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, private');
   const identity = await resolveAdminIdentity(req);
   if (!identity || identity.role !== 'owner') {
     res.status(403).json({ error: 'هذا الإجراء متاح لمالك المتجر فقط' });
@@ -614,24 +737,24 @@ const requireOwner = asyncHandler(async (req, res, next) => {
  * the order, or the order's phone number (body.phone / ?phone / x-order-phone).
  */
 async function verifyCustomerOrderOwnership(req: Request, order: Record<string, unknown>): Promise<boolean> {
+  const orderCustomerUid = typeof order.customerUid === 'string' ? order.customerUid.trim() : '';
   const awToken = extractAppwriteToken(req);
   if (awToken) {
     const awUser = await verifyAppwriteJwtIdentity(awToken);
-    if (
-      awUser &&
-      awUser.emailVerified &&
-      typeof order.customerUid === 'string' &&
-      order.customerUid &&
-      awUser.uid === order.customerUid
-    ) {
+    if (awUser && awUser.emailVerified && orderCustomerUid && awUser.uid === orderCustomerUid) {
       return true;
     }
   }
 
+  // Account-owned orders NEVER fall back to phone matching (prevents phone spoofing across accounts).
+  if (orderCustomerUid) {
+    return false;
+  }
+
+  // Guest orders require matching phone in POST body or x-order-phone header (NOT URL query string).
   const providedPhone = normalizePhoneDigits(
     String(
       (req.body as Record<string, unknown> | undefined)?.phone ||
-        req.query?.phone ||
         req.headers['x-order-phone'] ||
         '',
     ),
@@ -678,9 +801,11 @@ function sanitizeProduct(body: unknown): Record<string, unknown> | null {
   p.name = name;
   p.sku = sku;
   p.price = price;
-  if (p.oldPrice !== undefined) {
+  if (p.oldPrice !== undefined && p.oldPrice !== null && String(p.oldPrice).trim() !== '') {
     const old = Number(p.oldPrice);
-    p.oldPrice = Number.isFinite(old) && old >= 0 ? old : 0;
+    p.oldPrice = Number.isFinite(old) && old > price ? old : null;
+  } else {
+    p.oldPrice = null;
   }
   return p;
 }
@@ -1109,18 +1234,18 @@ function matchesSignature(mime: string, buf: Buffer): boolean {
   const ascii = (start: number, end: number) => buf.subarray(start, end).toString('latin1');
   switch (mime) {
     case 'image/jpeg':
-      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+      return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
     case 'image/png':
-      return buf[0] === 0x89 && ascii(1, 4) === 'PNG';
+      return buf.length >= 4 && buf[0] === 0x89 && ascii(1, 4) === 'PNG';
     case 'image/gif':
-      return ascii(0, 4) === 'GIF8';
+      return buf.length >= 4 && ascii(0, 4) === 'GIF8';
     case 'image/webp':
-      return ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP';
+      return buf.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP';
     case 'video/mp4':
     case 'video/quicktime':
-      return ascii(4, 8) === 'ftyp';
+      return buf.length >= 12 && ascii(4, 8) === 'ftyp';
     case 'video/webm':
-      return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+      return buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
     default:
       return false;
   }
@@ -1137,6 +1262,7 @@ async function startServer() {
   // Basic security headers + X-Robots-Tag protection on private/admin/API routes.
   const NOINDEX_PREFIXES = [
     '/admin',
+    '/admin-app',
     '/owner',
     '/cart',
     '/checkout',
@@ -1158,10 +1284,15 @@ async function startServer() {
   });
 
   // Global JSON parser (6mb, because paymentProof can be a base64 image).
-  // The promo upload route is skipped: it authenticates FIRST, then parses 22mb.
+  // Media/migration routes are skipped so auth runs FIRST before buffering larger bodies.
   const defaultJsonParser = express.json({ limit: '6mb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/admin/promo-media' || req.path === '/api/appwrite/migrate') {
+    if (
+      req.path === '/api/admin/promo-media' ||
+      req.path === '/api/admin/store-media' ||
+      req.path === '/api/appwrite/migrate' ||
+      req.path === '/api/appwrite/bootstrap-all'
+    ) {
       return next();
     }
     return defaultJsonParser(req, res, next);
@@ -1314,58 +1445,248 @@ async function startServer() {
   );
 
   // --- Public Store Routes ---
+  // Lightweight cache version endpoint (0 Appwrite DB reads!) used by storefront SWR clients
+  app.get('/api/store/cache-version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.json({
+      version: catalogCacheVersion,
+      updatedAt: catalogCacheUpdatedAt,
+      lastReason: catalogCacheLastReason,
+    });
+  });
+
+  const OFFERS_2027_CATEGORY_KEY = 'cat-fpuv1';
+  const DEFAULT_OFFERS_2027_FEATURED_IDS = [
+    'Nt-16',
+    'NT-8',
+    'NT-748',
+    'NT-5PV896',
+    'NT-4YCQ85',
+    'NT-528MQQ',
+    'NT-6A1I8Q',
+    'NT-4WLL3Q',
+  ];
+
+  const deduplicateAndNormalizeProducts = (
+    rawProducts: Array<Record<string, unknown>>,
+    overrides?: {
+      trashedProducts?: Array<{ product: Record<string, unknown> }>;
+      permanentlyExcludedIds?: string[];
+      outOfStockIds?: string[];
+    },
+  ): Array<Record<string, unknown>> => {
+    const excluded = new Set<string>([
+      ...(overrides?.permanentlyExcludedIds || []).map((v) => String(v || '').trim()),
+      ...(overrides?.trashedProducts || []).flatMap((t) => [
+        String(t.product?.id || '').trim(),
+        String(t.product?.sku || '').trim(),
+      ]),
+    ].filter(Boolean));
+    const oosSet = new Set<string>((overrides?.outOfStockIds || []).map((v) => String(v || '').trim()).filter(Boolean));
+
+    const seen = new Set<string>();
+    const normalized: Array<Record<string, unknown>> = [];
+    for (const raw of rawProducts) {
+      if (!raw || typeof raw !== 'object') continue;
+      const pid = String(raw.id || raw.sku || '').trim();
+      const psku = String(raw.sku || raw.id || '').trim();
+      const dedupKey = pid || psku;
+      if (!dedupKey || seen.has(dedupKey)) continue;
+      if (excluded.has(pid) || excluded.has(psku)) continue;
+      seen.add(dedupKey);
+
+      const price = Math.max(0, Number(raw.price) || 0);
+      const rawOld =
+        raw.oldPrice !== undefined && raw.oldPrice !== null && String(raw.oldPrice).trim() !== ''
+          ? Number(raw.oldPrice)
+          : NaN;
+      const cleanOldPrice = Number.isFinite(rawOld) && rawOld > price ? rawOld : null;
+
+      normalized.push({
+        ...raw,
+        id: pid || psku,
+        sku: psku || pid,
+        category: String(raw.category || '').trim() || 'headphones',
+        price,
+        oldPrice: cleanOldPrice,
+        outOfStock: Boolean(raw.outOfStock) || oosSet.has(pid) || oosSet.has(psku),
+      });
+    }
+    return normalized;
+  };
+
+  const deduplicateCategoriesList = (
+    rawCategories: Array<Record<string, unknown>>,
+  ): Array<Record<string, unknown>> => {
+    const seen = new Set<string>();
+    const out: Array<Record<string, unknown>> = [];
+    for (const raw of rawCategories) {
+      if (!raw || typeof raw !== 'object') continue;
+      const key = String(raw.key || raw.id || '').trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        ...raw,
+        id: String(raw.id || key).trim(),
+        key,
+        parent: String(raw.parent || '').trim(),
+      });
+    }
+    return out.sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+  };
+
+  const getOffers2027ProductsList = (
+    products: Array<Record<string, unknown>>,
+    categories: Array<Record<string, unknown>>,
+    settings: Record<string, unknown>,
+  ): Array<Record<string, unknown>> => {
+    const offerCats = new Set<string>([OFFERS_2027_CATEGORY_KEY]);
+    for (const c of categories) {
+      const key = String(c.key || '').trim();
+      const parent = String(c.parent || '').trim();
+      if (parent === OFFERS_2027_CATEGORY_KEY && key) {
+        offerCats.add(key);
+      }
+    }
+    const rawOfferCfg =
+      settings.newYearOffer && typeof settings.newYearOffer === 'object'
+        ? (settings.newYearOffer as Record<string, unknown>)
+        : null;
+    const rawFeatured = Array.isArray(rawOfferCfg?.featuredProductIds)
+      ? rawOfferCfg!.featuredProductIds
+      : DEFAULT_OFFERS_2027_FEATURED_IDS;
+    const featuredRank = new Map<string, number>();
+    rawFeatured.forEach((rawId, idx) => {
+      const clean = String(rawId || '').trim();
+      if (clean && !featuredRank.has(clean)) {
+        featuredRank.set(clean, idx);
+      }
+    });
+
+    const matched = products.filter((p) => {
+      const pid = String(p.id || '').trim();
+      const psku = String(p.sku || '').trim();
+      const catKey = String(p.category || '').trim();
+      return offerCats.has(catKey) || (pid && featuredRank.has(pid)) || (psku && featuredRank.has(psku));
+    });
+
+    return matched.sort((a, b) => {
+      const rA =
+        featuredRank.get(String(a.sku || '').trim()) ??
+        featuredRank.get(String(a.id || '').trim()) ??
+        9999;
+      const rB =
+        featuredRank.get(String(b.sku || '').trim()) ??
+        featuredRank.get(String(b.id || '').trim()) ??
+        9999;
+      return rA - rB;
+    });
+  };
+
+  let staticCatalogMemo: {
+    mtimeMs: number;
+    settings: Record<string, unknown>;
+    categories: Array<Record<string, unknown>>;
+    products: Array<Record<string, unknown>>;
+    exportedAt: string;
+  } | null = null;
+
+  const readPublicCatalogSource = () => {
+    const overrides = readLocalOverrides();
+    try {
+      if (fs.existsSync(CATALOG_FALLBACK_PATH)) {
+        const stat = fs.statSync(CATALOG_FALLBACK_PATH);
+        if (!staticCatalogMemo || staticCatalogMemo.mtimeMs !== stat.mtimeMs) {
+          const parsed = JSON.parse(fs.readFileSync(CATALOG_FALLBACK_PATH, 'utf8')) as {
+            settings?: Record<string, unknown>;
+            categories?: Array<Record<string, unknown>>;
+            products?: Array<Record<string, unknown>>;
+            exportedAt?: string;
+          };
+          staticCatalogMemo = {
+            mtimeMs: stat.mtimeMs,
+            settings: parsed.settings || {},
+            categories: deduplicateCategoriesList(Array.isArray(parsed.categories) ? parsed.categories : []),
+            products: deduplicateAndNormalizeProducts(
+              Array.isArray(parsed.products) ? parsed.products : [],
+              overrides,
+            ),
+            exportedAt: String(parsed.exportedAt || catalogCacheUpdatedAt),
+          };
+        }
+        if (staticCatalogMemo.products.length > 0 || staticCatalogMemo.categories.length > 0) {
+          return staticCatalogMemo;
+        }
+      }
+    } catch {
+      // fall through to readStoreDb()
+    }
+    const db = readStoreDb();
+    return {
+      mtimeMs: 0,
+      settings: db.settings,
+      categories: deduplicateCategoriesList(db.categories || []),
+      products: deduplicateAndNormalizeProducts(db.products || [], overrides),
+      exportedAt: catalogCacheUpdatedAt,
+    };
+  };
+
   app.get(
     '/api/store/public',
     asyncHandler(async (_req, res) => {
-      const cachedDb = readStoreDb();
-      const isColdEmpty = cachedDb.products.length === 0 && cachedDb.categories.length === 0;
-      if (catalogSyncedAt === 0 && isColdEmpty) {
-        await syncCatalogFromAppwrite();
-      } else {
-        void syncCatalogFromAppwrite();
-      }
-      const db = isColdEmpty ? readStoreDb() : cachedDb;
-      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=30, must-revalidate, stale-while-revalidate=300');
-      res.json({ settings: db.settings, categories: db.categories, products: db.products });
+      const db = readPublicCatalogSource();
+      const offers2027Count = getOffers2027ProductsList(db.products, db.categories, db.settings).length;
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, must-revalidate, stale-while-revalidate=300');
+      res.json({
+        settings: db.settings,
+        categories: db.categories,
+        products: db.products,
+        storefrontStats: {
+          totalProducts: db.products.length,
+          totalCategories: db.categories.length,
+          offers2027Count,
+        },
+        cacheVersion: catalogCacheVersion,
+        updatedAt: db.exportedAt || catalogCacheUpdatedAt,
+      });
     }),
   );
 
-  // Paginated public product catalog endpoint to support on-demand page loading
+  // Paginated public product catalog endpoint served from static public/catalog-fallback.json (0 Appwrite reads)
   app.get(
     '/api/store/products',
     asyncHandler(async (req, res) => {
-      const cachedDb = readStoreDb();
-      const isColdEmpty = cachedDb.products.length === 0 && cachedDb.categories.length === 0;
-      if (catalogSyncedAt === 0 && isColdEmpty) {
-        await syncCatalogFromAppwrite();
-      } else {
-        void syncCatalogFromAppwrite();
-      }
-      const db = isColdEmpty ? readStoreDb() : cachedDb;
+      const db = readPublicCatalogSource();
 
       const cat = String(req.query?.cat || 'all').trim();
+      const offersMode = String(req.query?.offers || '').trim();
       const q = String(req.query?.q || '').trim().toLowerCase();
       const sort = String(req.query?.sort || 'featured').trim();
       const rawLimit = Number(req.query?.limit);
       const limitCount = Number.isFinite(rawLimit) ? Math.min(48, Math.max(1, Math.floor(rawLimit))) : 12;
       const rawPage = Number(req.query?.page);
 
-      let list = [...db.products];
+      let list =
+        offersMode === '2027'
+          ? getOffers2027ProductsList(db.products, db.categories, db.settings)
+          : [...db.products];
+
       if (cat && cat !== 'all') {
         const scope = new Set<string>();
         const walk = (key: string) => {
-          if (!key || scope.has(key)) return;
-          scope.add(key);
+          const clean = key.trim();
+          if (!clean || scope.has(clean)) return;
+          scope.add(clean);
           for (const c of db.categories) {
-            if (String(c.parent || '') === key) walk(String(c.key || ''));
+            if (String(c.parent || '').trim() === clean) walk(String(c.key || '').trim());
           }
         };
         walk(cat);
-        list = list.filter((p) => scope.has(String(p.category || '')));
+        list = list.filter((p) => scope.has(String(p.category || '').trim()));
       }
       if (q) {
         list = list.filter((p) => {
-          const catObj = db.categories.find((c) => String(c.key) === String(p.category));
+          const catObj = db.categories.find((c) => String(c.key || '').trim() === String(p.category || '').trim());
           const hay = `${p.name || ''} ${p.sku || ''} ${p.desc || ''} ${catObj?.label || ''}`.toLowerCase();
           return hay.includes(q);
         });
@@ -1376,6 +1697,13 @@ async function startServer() {
         list.sort((a, b) => Number(b.price || 0) - Number(a.price || 0));
       } else if (sort === 'rating') {
         list.sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+      } else if (offersMode !== '2027') {
+        list.sort((a, b) => {
+          const sa = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+          const sb = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+          if (sa !== sb) return sa - sb;
+          return 0;
+        });
       }
 
       const total = list.length;
@@ -1431,18 +1759,43 @@ async function startServer() {
         const awUser = await verifyAppwriteJwtIdentity(awToken);
         if (awUser?.emailVerified) customerUid = awUser.uid;
       }
-      await syncCatalogFromAppwrite();
-
       const db = readStoreDb();
+      const staticCatalog = readPublicCatalogSource();
+      if (staticCatalog.products.length > 0 && staticCatalog.products.length >= db.products.length) {
+        db.products = staticCatalog.products;
+        if (staticCatalog.categories.length > 0) db.categories = staticCatalog.categories;
+        if (Object.keys(staticCatalog.settings).length > 0) {
+          db.settings = { ...db.settings, ...staticCatalog.settings };
+        }
+      }
+      const orderOverrides = readLocalOverrides();
+      const blockedIds = new Set<string>([
+        ...orderOverrides.permanentlyExcludedIds,
+        ...orderOverrides.trashedProducts.flatMap((t) => [
+          String(t.product?.id || '').trim(),
+          String(t.product?.sku || '').trim(),
+        ]),
+      ]);
+      const outOfStockSet = new Set<string>(orderOverrides.outOfStockIds);
 
       // Never overwrite an existing order.
       const existing = db.orders.find((o) => String(o.orderNo || '').toUpperCase() === orderNo);
       if (existing) {
+        res.setHeader('Cache-Control', 'no-store, private');
+        const existingUid = typeof existing.customerUid === 'string' ? existing.customerUid.trim() : '';
+        if (existingUid) {
+          if (customerUid && customerUid === existingUid) {
+            res.status(200).json({ tracking: buildPublicTracking(existing) });
+            return;
+          }
+          res.status(409).json({ error: 'رقم الطلب مستخدم بالفعل، يرجى إعادة إرسال الطلب برقم جديد' });
+          return;
+        }
         const existingPhone = normalizePhoneDigits(
           String(((existing.customer || {}) as Record<string, unknown>).phone || ''),
         );
         if (phonesMatch(normalizePhoneDigits(customer.phone), existingPhone)) {
-          // Idempotent retry from the same customer: return the original, change nothing.
+          // Idempotent retry from the same guest customer: return the original, change nothing.
           res.status(200).json({ tracking: buildPublicTracking(existing) });
           return;
         }
@@ -1464,6 +1817,16 @@ async function startServer() {
         const prod = db.products.find((p) => String(p.id || '') === ref || String(p.sku || '') === ref);
         if (!prod) {
           res.status(400).json({ error: 'أحد المنتجات غير متوفر في المتجر' });
+          return;
+        }
+        const prodId = String(prod.id || '').trim();
+        const prodSku = String(prod.sku || '').trim();
+        if (blockedIds.has(prodId) || blockedIds.has(prodSku)) {
+          res.status(400).json({ error: `المنتج "${String(prod.name || prodSku)}" غير متاح للطلب حاليًا` });
+          return;
+        }
+        if (prod.outOfStock === true || outOfStockSet.has(prodId) || outOfStockSet.has(prodSku)) {
+          res.status(400).json({ error: `نفد مخزون المنتج "${String(prod.name || prodSku)}" حاليًا` });
           return;
         }
         const unitPrice = Number(prod.price) || 0;
@@ -1507,14 +1870,48 @@ async function startServer() {
         paymentRef: str(body.paymentRef, 120),
         paymentProof,
         paymentVerified: false,
-        status: 'new',
+        status: 'pending',
         placedAt: now, // server time, not client time
         updatedAt: now,
       };
 
       db.orders.unshift(cleanOrder);
       writeStoreDb(db);
+      res.setHeader('Cache-Control', 'no-store, private');
       res.status(201).json({ tracking: buildPublicTracking(cleanOrder) });
+    }),
+  );
+
+  // Explicit protection: listing ALL orders requires verified Admin/Owner session on the server.
+  app.get('/api/orders', requireAdmin, (_req: AuthedRequest, res) => {
+    const db = readStoreDb();
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.json({ orders: db.orders });
+  });
+
+  // Verified customer endpoint: returns ONLY orders owned by the signed-in user's verified uid.
+  app.get(
+    '/api/customer/orders',
+    asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, private');
+      const awToken = extractAppwriteToken(req);
+      if (!awToken) {
+        res.status(401).json({ error: 'يرجى تسجيل الدخول بحسابك لاستعراض طلباتك' });
+        return;
+      }
+      const awUser = await verifyAppwriteJwtIdentity(awToken);
+      if (!awUser || !awUser.emailVerified || !awUser.uid) {
+        res.status(401).json({ error: 'جلسة المستخدم غير صالحة أو البريد غير موثّق' });
+        return;
+      }
+      const db = readStoreDb();
+      const mine = db.orders
+        .filter((o) => String(o.customerUid || '').trim() === awUser.uid)
+        .map((o) => ({
+          ...buildPublicTracking(o),
+          customerUid: awUser.uid,
+        }));
+      res.json({ orders: mine });
     }),
   );
 
@@ -1522,6 +1919,7 @@ async function startServer() {
     '/api/orders/track/:orderNo',
     orderTrackLimiter,
     asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, private');
       const rawOrderNo = String(req.params.orderNo || '').trim().toUpperCase();
       if (!ORDER_NO_RE.test(rawOrderNo)) {
         res.status(400).json({ error: 'صيغة رقم الطلب غير صحيحة (مثال: NT-261127-1234)' });
@@ -1535,8 +1933,39 @@ async function startServer() {
         const adminIdentity = await resolveAdminIdentity(req);
         allowed = Boolean(adminIdentity) || (await verifyCustomerOrderOwnership(req, found));
       }
-      // Identical response for "not found" and "wrong phone" -> no order-number enumeration.
+      // Identical response for "not found" and "unauthorized" -> no order-number enumeration.
       if (!found || !allowed) {
+        res.status(404).json({ error: 'لم يتم العثور على طلب بهذا الرقم وبيانات التحقق' });
+        return;
+      }
+      res.json({ tracking: buildPublicTracking(found) });
+    }),
+  );
+
+  // Single-order GET: Admins get full order; verified owners get sanitized tracking view; others get 404.
+  app.get(
+    '/api/orders/:orderNo',
+    orderTrackLimiter,
+    asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, private');
+      const rawOrderNo = String(req.params.orderNo || '').trim().toUpperCase();
+      if (!ORDER_NO_RE.test(rawOrderNo)) {
+        res.status(404).json({ error: 'لم يتم العثور على طلب بهذا الرقم وبيانات التحقق' });
+        return;
+      }
+      const db = readStoreDb();
+      const found = db.orders.find((o) => String(o.orderNo || '').toUpperCase() === rawOrderNo);
+      if (!found) {
+        res.status(404).json({ error: 'لم يتم العثور على طلب بهذا الرقم وبيانات التحقق' });
+        return;
+      }
+      const adminIdentity = await resolveAdminIdentity(req);
+      if (adminIdentity) {
+        res.json({ order: found });
+        return;
+      }
+      const isOwner = await verifyCustomerOrderOwnership(req, found);
+      if (!isOwner) {
         res.status(404).json({ error: 'لم يتم العثور على طلب بهذا الرقم وبيانات التحقق' });
         return;
       }
@@ -1548,6 +1977,7 @@ async function startServer() {
     '/api/orders/:orderNo/cancel',
     orderCancelLimiter,
     asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, private');
       const rawOrderNo = String(req.params.orderNo || '').trim().toUpperCase();
       if (!ORDER_NO_RE.test(rawOrderNo)) {
         res.status(400).json({ error: 'معرف الطلب غير صالح' });
@@ -1571,12 +2001,12 @@ async function startServer() {
         return;
       }
       const order = db.orders[idx];
-      const status = String(order.status || 'new');
+      const status = String(order.status || 'pending');
       if (status === 'cancelled') {
         res.json({ tracking: buildPublicTracking(order) });
         return;
       }
-      if (status !== 'new' && status !== 'preparing') {
+      if (status !== 'pending' && status !== 'new' && status !== 'preparing') {
         res.status(400).json({ error: 'لا يمكن إلغاء الطلب بعد شحنه أو إتمامه' });
         return;
       }
@@ -1588,13 +2018,22 @@ async function startServer() {
 
   // Customers cannot permanently delete orders; they can only cancel.
   app.delete('/api/orders/:orderNo', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
     res.status(403).json({ error: 'لا يمكن للعميل حذف الطلب نهائياً، يمكنك إلغاء الطلب فقط.' });
   });
 
   // --- Protected Admin Routes ---
   app.get('/api/admin/overview', requireAdmin, (req: AuthedRequest, res) => {
     const db = readStoreDb();
+    res.setHeader('Cache-Control', 'no-store, private');
     res.json({ identity: req.authIdentity, orders: db.orders, managers: db.managers });
+  });
+
+  app.post('/api/admin/cache/invalidate', requireAdmin, (req, res) => {
+    const reason = String(req.body?.reason || 'manual').trim().slice(0, 64);
+    const result = bumpCatalogCacheVersion(reason, true);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ...result });
   });
 
   app.put('/api/admin/settings', requireAdmin, (req: AuthedRequest, res) => {
@@ -1602,8 +2041,9 @@ async function startServer() {
     const patch = sanitizeSettingsPatch(req.body, db.settings, req.authIdentity?.role === 'owner');
     db.settings = { ...db.settings, ...patch, updatedAt: new Date().toISOString() };
     writeStoreDb(db);
+    bumpCatalogCacheVersion('settings-updated', false);
     catalogSyncedAt = Date.now();
-    res.json({ settings: db.settings });
+    res.json({ settings: db.settings, cacheVersion: catalogCacheVersion });
   });
 
   app.post('/api/admin/products', requireAdmin, (req, res) => {
@@ -1620,15 +2060,17 @@ async function startServer() {
     if (idx >= 0) {
       db.products[idx] = { ...prod, createdAt: db.products[idx].createdAt ?? prod.createdAt ?? now };
       writeStoreDb(db);
+      bumpCatalogCacheVersion('product-updated', false);
       catalogSyncedAt = Date.now();
-      res.json({ product: db.products[idx] });
+      res.json({ product: db.products[idx], cacheVersion: catalogCacheVersion });
       return;
     }
     const created = { ...prod, createdAt: prod.createdAt || now };
     db.products.unshift(created);
     writeStoreDb(db);
+    bumpCatalogCacheVersion('product-added', false);
     catalogSyncedAt = Date.now();
-    res.json({ product: created });
+    res.json({ product: created, cacheVersion: catalogCacheVersion });
   });
 
   app.delete('/api/admin/products/:id', requireAdmin, (req, res) => {
@@ -1636,8 +2078,9 @@ async function startServer() {
     const db = readStoreDb();
     db.products = db.products.filter((p) => p.id !== id && p.sku !== id);
     writeStoreDb(db);
+    bumpCatalogCacheVersion('product-deleted', false);
     catalogSyncedAt = Date.now();
-    res.json({ ok: true });
+    res.json({ ok: true, cacheVersion: catalogCacheVersion });
   });
 
   app.post('/api/admin/categories', requireAdmin, (req, res) => {
@@ -1656,8 +2099,9 @@ async function startServer() {
       db.categories.push(cat);
     }
     writeStoreDb(db);
+    bumpCatalogCacheVersion('category-updated', false);
     catalogSyncedAt = Date.now();
-    res.json({ category: cat });
+    res.json({ category: cat, cacheVersion: catalogCacheVersion });
   });
 
   app.delete('/api/admin/categories/:id', requireAdmin, (req, res) => {
@@ -1665,11 +2109,13 @@ async function startServer() {
     const db = readStoreDb();
     db.categories = db.categories.filter((c) => c.id !== id && c.key !== id);
     writeStoreDb(db);
+    bumpCatalogCacheVersion('category-deleted', false);
     catalogSyncedAt = Date.now();
-    res.json({ ok: true });
+    res.json({ ok: true, cacheVersion: catalogCacheVersion });
   });
 
   app.patch('/api/admin/orders/:id', requireAdmin, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
     const id = req.params.id;
     const patch = (req.body || {}) as { status?: string; paymentVerified?: boolean };
     const db = readStoreDb();
@@ -1678,7 +2124,7 @@ async function startServer() {
       res.status(404).json({ error: 'الطلب غير موجود' });
       return;
     }
-    if (patch.status && !['new', 'preparing', 'shipped', 'done', 'cancelled'].includes(patch.status)) {
+    if (patch.status && !['pending', 'new', 'preparing', 'shipped', 'done', 'cancelled'].includes(patch.status)) {
       res.status(400).json({ error: 'حالة الطلب غير صالحة' });
       return;
     }
@@ -1693,6 +2139,7 @@ async function startServer() {
   });
 
   app.delete('/api/admin/orders/:id', requireOwner, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
     const id = String(req.params.id || '').trim();
     const db = readStoreDb();
     const before = db.orders.length;
@@ -1792,8 +2239,1104 @@ async function startServer() {
       res.status(404).end();
       return;
     }
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
     res.sendFile(filePath);
+  });
+
+  // --- Direct Public Store Media Upload (saves directly to public/store-images & dist/store-images) ---
+  const PUBLIC_STORE_IMAGES_DIR = path.resolve(ROOT_DIR, 'public', 'store-images');
+  const DIST_DIR = path.resolve(ROOT_DIR, 'dist');
+  const DIST_STORE_DIR = path.resolve(ROOT_DIR, 'dist-store');
+  const DIST_STORE_IMAGES_DIR = path.resolve(DIST_DIR, 'store-images');
+  const getExistingDistDirs = () => [DIST_DIR, DIST_STORE_DIR].filter((d) => fs.existsSync(d));
+  const ALLOWED_STORE_IMAGE_MIME: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+  };
+  const ALLOWED_MEDIA_FOLDERS = new Set(['products', 'categories', 'branding', 'offers']);
+
+  const sanitizePublicMediaUrl = (raw: unknown): string => {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    if (val.startsWith('/') && !val.startsWith('//')) return val.slice(0, 600);
+    if (val.startsWith('data:image/')) return val.slice(0, 500_000);
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString().slice(0, 1000);
+      }
+    } catch {
+      // invalid URL
+    }
+    return '';
+  };
+
+  const writeFileAtomic = (targetPath: string, content: string) => {
+    const resolved = path.resolve(targetPath);
+    const parent = path.dirname(resolved);
+    fs.mkdirSync(parent, { recursive: true });
+    const tmpPath = path.join(parent, `.${path.basename(resolved)}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`);
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, resolved);
+  };
+
+  const writeBufferAtomic = (targetPath: string, buffer: Buffer) => {
+    const resolved = path.resolve(targetPath);
+    const parent = path.dirname(resolved);
+    fs.mkdirSync(parent, { recursive: true });
+    const tmpPath = path.join(parent, `.${path.basename(resolved)}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`);
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, resolved);
+  };
+
+  const escapeXml = (s: unknown): string =>
+    String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  const rebuildPublicSitemap = (
+    categories: Array<Record<string, unknown>>,
+    products: Array<Record<string, unknown>>,
+  ) => {
+    const origin = CANONICAL_ORIGIN || 'https://new-tech-sound.ai.studio';
+    const urls: string[] = [
+      `  <url><loc>${escapeXml(origin)}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>`,
+      `  <url><loc>${escapeXml(origin)}/shop</loc><changefreq>daily</changefreq><priority>0.9</priority></url>`,
+    ];
+    for (const c of categories) {
+      const key = String(c.key || '').trim();
+      if (!key) continue;
+      urls.push(
+        `  <url><loc>${escapeXml(`${origin}/shop?cat=${encodeURIComponent(key)}`)}</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>`,
+      );
+    }
+    for (const p of products) {
+      const id = String(p.sku || p.id || '').trim();
+      if (!id) continue;
+      const img = String(p.image || '').trim();
+      const imgAbs = img.startsWith('/') ? `${origin}${img}` : img;
+      const imgTag =
+        imgAbs && (imgAbs.startsWith('https://') || imgAbs.startsWith('http://'))
+          ? `<image:image><image:loc>${escapeXml(imgAbs)}</image:loc><image:title>${escapeXml(p.name)}</image:title></image:image>`
+          : '';
+      urls.push(
+        `  <url><loc>${escapeXml(`${origin}/product/${encodeURIComponent(id)}`)}</loc>${imgTag}<changefreq>weekly</changefreq><priority>0.8</priority></url>`,
+      );
+    }
+    const xml =
+      '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n' +
+      urls.join('\n') +
+      '\n</urlset>\n';
+    writeFileAtomic(path.join(ROOT_DIR, 'public', 'sitemap.xml'), xml);
+    for (const distDir of getExistingDistDirs()) {
+      writeFileAtomic(path.join(distDir, 'sitemap.xml'), xml);
+    }
+  };
+
+  app.post(
+    '/api/admin/store-media',
+    requireAdmin,
+    express.json({ limit: '10mb' }),
+    asyncHandler(async (req, res) => {
+      const dataUrl = String(req.body?.dataUrl || '').trim();
+      const rawFolder = String(req.body?.folder || 'products').trim().toLowerCase();
+      const folder = ALLOWED_MEDIA_FOLDERS.has(rawFolder) ? rawFolder : 'products';
+      const rawProductId = String(req.body?.productId || '').trim();
+      const safeProdTag = rawProductId
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24);
+      const marker = ';base64,';
+      const markerIdx = dataUrl.indexOf(marker);
+      if (!dataUrl.startsWith('data:') || markerIdx < 0 || markerIdx > 100) {
+        res.status(400).json({ error: 'صيغة الصورة غير مدعومة (يجب إرسال صورة Base64 صالحة)' });
+        return;
+      }
+      const rawMime = dataUrl.slice(5, markerIdx).toLowerCase();
+      const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+      const ext = ALLOWED_STORE_IMAGE_MIME[mime];
+      if (!ext) {
+        res.status(400).json({ error: 'نوع الصورة غير مسموح (استخدم JPG أو PNG أو WebP أو GIF)' });
+        return;
+      }
+      const b64Payload = dataUrl.slice(markerIdx + marker.length).replace(/\s+/g, '');
+      if (!b64Payload || !/^[A-Za-z0-9+/=]+$/.test(b64Payload)) {
+        res.status(400).json({ error: 'بيانات الصورة تالفة أو غير صالحة' });
+        return;
+      }
+      const buffer = Buffer.from(b64Payload, 'base64');
+      if (!buffer.length || buffer.length > 5 * 1024 * 1024) {
+        res.status(400).json({ error: 'حجم الصورة يجب أن يكون أقل من 5 ميجابايت' });
+        return;
+      }
+      if (!matchesSignature(mime, buffer)) {
+        res.status(400).json({ error: 'محتوى الصورة لا يطابق نوع الملف المحدد' });
+        return;
+      }
+
+      const tagPart = safeProdTag ? `${safeProdTag}-` : '';
+      const localFilename = `${folder}-${tagPart}${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+
+      if (isAppwriteServerConfigured()) {
+        try {
+          const uploaded = await uploadMediaBufferToAppwriteStorage(buffer, {
+            mime,
+            ext,
+            folder,
+            productId: rawProductId || undefined,
+            filename: localFilename,
+          });
+          // Best-effort local disk mirror alongside persistent Appwrite Storage
+          try {
+            fs.mkdirSync(PUBLIC_STORE_IMAGES_DIR, { recursive: true });
+            const publicTarget = path.resolve(PUBLIC_STORE_IMAGES_DIR, localFilename);
+            if (publicTarget.startsWith(PUBLIC_STORE_IMAGES_DIR + path.sep)) {
+              writeBufferAtomic(publicTarget, buffer);
+            }
+            for (const distDir of getExistingDistDirs()) {
+              const distImagesDir = path.resolve(distDir, 'store-images');
+              fs.mkdirSync(distImagesDir, { recursive: true });
+              const distTarget = path.resolve(distImagesDir, localFilename);
+              if (distTarget.startsWith(distImagesDir + path.sep)) {
+                writeBufferAtomic(distTarget, buffer);
+              }
+            }
+          } catch {
+            // Non-fatal: Appwrite Storage is the primary durable URL
+          }
+
+          res.json({
+            ok: true,
+            url: uploaded.viewUrl,
+            localMirrorUrl: `/store-images/${localFilename}`,
+            storageFileId: uploaded.fileId,
+            bucketId: uploaded.bucketId,
+            mediaType: 'image',
+            filename: uploaded.filename,
+            size: buffer.length,
+            source: 'appwrite-storage',
+            ...(rawProductId ? { productId: rawProductId } : {}),
+          });
+          return;
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : 'تعذّر الاتصال بمساحة التخزين السحابية';
+          console.error('store-media Appwrite upload failed:', err);
+          res.status(502).json({
+            error: `فشل رفع الصورة إلى Appwrite Storage: ${detail}`,
+          });
+          return;
+        }
+      }
+
+      try {
+        fs.mkdirSync(PUBLIC_STORE_IMAGES_DIR, { recursive: true });
+        const publicTarget = path.resolve(PUBLIC_STORE_IMAGES_DIR, localFilename);
+        if (!publicTarget.startsWith(PUBLIC_STORE_IMAGES_DIR + path.sep)) {
+          res.status(400).json({ error: 'مسار حفظ الصورة غير صالح' });
+          return;
+        }
+        writeBufferAtomic(publicTarget, buffer);
+        for (const distDir of getExistingDistDirs()) {
+          const distImagesDir = path.resolve(distDir, 'store-images');
+          fs.mkdirSync(distImagesDir, { recursive: true });
+          const distTarget = path.resolve(distImagesDir, localFilename);
+          if (distTarget.startsWith(distImagesDir + path.sep)) {
+            writeBufferAtomic(distTarget, buffer);
+          }
+        }
+        res.json({
+          ok: true,
+          url: `/store-images/${localFilename}`,
+          mediaType: 'image',
+          filename: localFilename,
+          size: buffer.length,
+          source: 'public-local',
+          ...(rawProductId ? { productId: rawProductId } : {}),
+        });
+      } catch (err) {
+        console.error('store-media write failed:', err);
+        res.status(500).json({ error: 'تعذّر حفظ ملف الصورة على الخادم' });
+      }
+    }),
+  );
+
+  // --- Local-only Catalog Overrides (Private Trash Bin + Out-of-Stock IDs + New Year 2027 Config) ---
+  // Stored strictly server-side in data/local-catalog-overrides.json — NEVER exposed publicly!
+  const LOCAL_OVERRIDES_PATH = path.resolve(DATA_DIR, 'local-catalog-overrides.json');
+  interface LocalCatalogOverrides {
+    trashedProducts: Array<{ product: Record<string, unknown>; deletedAt: string; deletedBy?: string }>;
+    permanentlyExcludedIds: string[];
+    outOfStockIds: string[];
+    newYearOffer?: Record<string, unknown>;
+    paymentMethods?: Array<Record<string, unknown>>;
+  }
+
+  const sanitizeHexColor = (raw: unknown, fallback: string): string => {
+    const val = String(raw || '').trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(val) ? val : fallback;
+  };
+
+  const sanitizeSafeLink = (raw: unknown, fallback: string): string => {
+    const val = String(raw || '').trim();
+    if (!val) return fallback;
+    if (val.startsWith('/') && !val.startsWith('//')) return val.slice(0, 300);
+    if (val.startsWith('#')) return val.slice(0, 120);
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString().slice(0, 500);
+      }
+    } catch {
+      // invalid URL
+    }
+    return fallback;
+  };
+
+  const sanitizeDateInput = (raw: unknown): string => {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    return /^\d{4}-\d{2}-\d{2}(T[\d:.Z+-]+)?$/.test(val) ? val.slice(0, 40) : '';
+  };
+
+  const sanitizeNewYearOffer = (raw: unknown): Record<string, unknown> => {
+    const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    const sectionsIn =
+      src.sections && typeof src.sections === 'object'
+        ? (src.sections as Record<string, unknown>)
+        : {};
+    const featuredIds = Array.isArray(src.featuredProductIds)
+      ? Array.from(
+          new Set(
+            src.featuredProductIds
+              .map((v) => str(v, 128))
+              .filter(Boolean),
+          ),
+        ).slice(0, 48)
+      : [];
+    return {
+      enabled: src.enabled !== false,
+      badgeText: str(src.badgeText || 'عروض رأس السنة 2027', 100),
+      title: str(src.title || 'استقبل 2027 بأقوى أنظمة الصوت من New Tech', 180),
+      subtitle: str(
+        src.subtitle || 'خصومات حصرية لفترة محدودة على الباقات المتكاملة والسماعات الاحترافية وأجهزة الأمبليفاير بضمان رسمي وتوصيل سريع لكل المحافظات.',
+        500,
+      ),
+      primaryColor: sanitizeHexColor(src.primaryColor, '#E04550'),
+      accentColor: sanitizeHexColor(src.accentColor, '#C99A2E'),
+      bgColor: sanitizeHexColor(src.bgColor, '#FFF2F3'),
+      bannerImage: sanitizePublicMediaUrl(src.bannerImage),
+      heroCtaLabel: str(src.heroCtaLabel || 'الدخول لعروض 2027', 80),
+      heroCtaLink: sanitizeSafeLink(src.heroCtaLink, '/shop?offers=2027'),
+      enterStoreLabel: str(src.enterStoreLabel || 'دخول المتجر الكامل', 80),
+      enterStoreLink: sanitizeSafeLink(src.enterStoreLink, '/shop'),
+      offersSectionTitle: str(src.offersSectionTitle || 'عروض رأس السنة المختارة', 160),
+      offersSectionSubtitle: str(src.offersSectionSubtitle || 'باقات ومنتجات بأسعار خاصة لفترة الحملة', 260),
+      bestSellersTitle: str(src.bestSellersTitle || 'الأكثر مبيعًا في New Tech', 160),
+      bestSellersSubtitle: str(src.bestSellersSubtitle || 'اختيارات عملائنا الأعلى تقييمًا', 260),
+      categoriesTitle: str(src.categoriesTitle || 'تسوّق حسب التصنيف', 160),
+      categoriesSubtitle: str(src.categoriesSubtitle || 'اختر ما يناسب احتياجك الصوتي', 260),
+      featuredProductIds: featuredIds,
+      sections: {
+        hero: sectionsIn.hero !== false,
+        offers: sectionsIn.offers !== false,
+        bestSellers: sectionsIn.bestSellers !== false,
+        categories: sectionsIn.categories !== false,
+      },
+      startDate: sanitizeDateInput(src.startDate),
+      endDate: sanitizeDateInput(src.endDate),
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  function readLocalOverrides(): LocalCatalogOverrides {
+    try {
+      if (fs.existsSync(LOCAL_OVERRIDES_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(LOCAL_OVERRIDES_PATH, 'utf8')) as Partial<LocalCatalogOverrides>;
+        return {
+          trashedProducts: Array.isArray(parsed.trashedProducts) ? parsed.trashedProducts : [],
+          permanentlyExcludedIds: Array.isArray(parsed.permanentlyExcludedIds)
+            ? parsed.permanentlyExcludedIds.map((v) => String(v || '').trim()).filter(Boolean)
+            : [],
+          outOfStockIds: Array.isArray(parsed.outOfStockIds)
+            ? parsed.outOfStockIds.map((v) => String(v || '').trim()).filter(Boolean)
+            : [],
+          newYearOffer:
+            parsed.newYearOffer && typeof parsed.newYearOffer === 'object'
+              ? parsed.newYearOffer
+              : undefined,
+          paymentMethods: Array.isArray(parsed.paymentMethods)
+            ? (parsed.paymentMethods as Array<Record<string, unknown>>)
+            : undefined,
+        };
+      }
+    } catch {
+      // return empty safe defaults
+    }
+    return {
+      trashedProducts: [],
+      permanentlyExcludedIds: [],
+      outOfStockIds: [],
+    };
+  }
+
+  function writeLocalOverrides(data: LocalCatalogOverrides) {
+    const clean: LocalCatalogOverrides = {
+      trashedProducts: data.trashedProducts,
+      permanentlyExcludedIds: Array.from(new Set(data.permanentlyExcludedIds.filter(Boolean))),
+      outOfStockIds: Array.from(new Set(data.outOfStockIds.filter(Boolean))),
+      ...(data.newYearOffer ? { newYearOffer: data.newYearOffer } : {}),
+      ...(Array.isArray(data.paymentMethods) ? { paymentMethods: data.paymentMethods } : {}),
+    };
+    writeFileAtomic(LOCAL_OVERRIDES_PATH, JSON.stringify(clean, null, 2));
+  }
+
+  const sanitizeExternalPaymentUrl = (raw: unknown): string => {
+    const val = String(raw || '').trim();
+    if (!val || val.startsWith('//')) return '';
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+      if (!parsed.hostname) return '';
+      return parsed.toString().slice(0, 600);
+    } catch {
+      return '';
+    }
+  };
+
+  const sanitizePaymentLogoUrl = (raw: unknown): string => {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    if ((val.startsWith('/store-images/') || val.startsWith('/assets/aistudio/')) && !val.includes('..')) {
+      return val.slice(0, 260);
+    }
+    return sanitizeExternalPaymentUrl(val);
+  };
+
+  const sanitizePaymentMethodsList = (rawList: unknown): Array<Record<string, unknown>> => {
+    if (!Array.isArray(rawList)) return [];
+    const seenKeys = new Set<string>();
+    const out: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < rawList.length && i < 20; i += 1) {
+      const item = rawList[i];
+      if (!item || typeof item !== 'object') continue;
+      const src = item as Record<string, unknown>;
+      const rawKey = String(src.key || `pay-${i + 1}`)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '_')
+        .slice(0, 40);
+      if (!rawKey || seenKeys.has(rawKey)) continue;
+      seenKeys.add(rawKey);
+      const label = str(src.label, 80);
+      if (!label) continue;
+      const paymentUrl = sanitizeExternalPaymentUrl(src.paymentUrl);
+      const checkoutUrl = sanitizeExternalPaymentUrl(src.checkoutUrl);
+      const returnUrl = sanitizeExternalPaymentUrl(src.returnUrl);
+      const isCod = rawKey === 'cod';
+      const hasValidLink = Boolean(paymentUrl || checkoutUrl);
+      const hasManualDetails = Boolean(str(src.details, 1000));
+      // Allow enabling COD, methods with a real valid http/https link, or manual-transfer methods with real details.
+      const enabled = isCod ? Boolean(src.enabled) : Boolean(src.enabled) && (hasValidLink || hasManualDetails);
+      const orderNum = Number(src.order);
+      out.push({
+        key: rawKey,
+        label,
+        hint: str(src.hint, 160),
+        details: str(src.details, 1000),
+        logo: sanitizePaymentLogoUrl(src.logo),
+        paymentUrl,
+        checkoutUrl,
+        returnUrl,
+        passOrderParams: Boolean(src.passOrderParams),
+        proof: Boolean(src.proof),
+        enabled,
+        order: Number.isFinite(orderNum) && orderNum >= 0 ? Math.round(orderNum) : i + 1,
+      });
+    }
+    return out.sort((a, b) => Number(a.order ?? 999) - Number(b.order ?? 999));
+  };
+
+  const listLocalStoreImages = (): string[] => {
+    try {
+      const results: string[] = [];
+      const paymentsDir = path.resolve(PUBLIC_STORE_IMAGES_DIR, 'payments');
+      if (paymentsDir.startsWith(PUBLIC_STORE_IMAGES_DIR + path.sep) && fs.existsSync(paymentsDir)) {
+        const payFiles = fs.readdirSync(paymentsDir);
+        payFiles
+          .filter((f) => /\.(svg|webp|png|jpe?g|gif)$/i.test(f) && !f.includes('..') && !f.includes('/'))
+          .sort()
+          .forEach((f) => results.push(`/store-images/payments/${f}`));
+      }
+      if (fs.existsSync(PUBLIC_STORE_IMAGES_DIR)) {
+        const files = fs.readdirSync(PUBLIC_STORE_IMAGES_DIR);
+        files
+          .filter((f) => /\.(webp|png|jpe?g|gif)$/i.test(f) && !f.includes('..') && !f.includes('/'))
+          .sort()
+          .slice(0, 500)
+          .forEach((f) => results.push(`/store-images/${f}`));
+      }
+      return results;
+    } catch {
+      return [];
+    }
+  };
+
+  // --- Appwrite-backed Payment Methods with Server Cache (single-flight + ETag + durable disk fallback) ---
+  // Reuses existing Appwrite collection `store_settings`, document `main`, attribute `paymentMethodsJson` (50KB).
+  const persistPaymentMethodsToCatalogMirror = (
+    methods: Array<Record<string, unknown>> | unknown[],
+    updatedAt: string,
+  ): number => {
+    try {
+      const current = readPublicCatalogSource();
+      const nextSettings: Record<string, unknown> = {
+        ...(current.settings || {}),
+        paymentMethods: methods,
+        updatedAt,
+      };
+      const payload = {
+        version: 4,
+        source: 'appwrite-payment-sync',
+        staticCatalog: true,
+        exportedAt: updatedAt,
+        settings: nextSettings,
+        categories: current.categories || [],
+        products: current.products || [],
+      };
+      const jsonStr = JSON.stringify(payload, null, 2);
+      writeFileAtomic(CATALOG_FALLBACK_PATH, jsonStr);
+      for (const distDir of getExistingDistDirs()) {
+        writeFileAtomic(path.join(distDir, 'catalog-fallback.json'), jsonStr);
+      }
+      const overrides = readLocalOverrides();
+      overrides.paymentMethods = methods as Array<Record<string, unknown>>;
+      writeLocalOverrides(overrides);
+
+      const storeDb = readStoreDb();
+      storeDb.settings = {
+        ...(storeDb.settings || {}),
+        paymentMethods: methods,
+        updatedAt,
+      };
+      writeStoreDb(storeDb);
+      staticCatalogMemo = null;
+    } catch {
+      // Do not fail cache update if mirror file write fails
+    }
+    const bumped = bumpCatalogCacheVersion('payment-methods-updated', false);
+    return bumped.version;
+  };
+
+  const paymentMethodsService = createPaymentMethodsService({
+    onPersistPublicCatalog: (methods, updatedAt) => {
+      persistPaymentMethodsToCatalogMirror(methods, updatedAt);
+    },
+  });
+
+  // Public cached endpoint consumed by CheckoutPage (zero repeated Appwrite reads per visitor).
+  app.get('/api/payment-methods', async (req, res) => {
+    try {
+      const snap = await paymentMethodsService.getCached();
+      const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
+      res.setHeader('ETag', snap.etag);
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+      res.setHeader('Vary', 'Accept-Encoding');
+      if (ifNoneMatch && (ifNoneMatch === snap.etag || ifNoneMatch === `W/${snap.etag}`)) {
+        res.status(304).end();
+        return;
+      }
+      res.json(paymentMethodsService.getPublicPayload(snap));
+    } catch {
+      res.status(503).json({ error: 'تعذّر تحميل طرق الدفع حاليًا' });
+    }
+  });
+
+  // Admin read endpoint (protected, never exposes secrets or API keys).
+  app.get('/api/admin/payment-methods', requireAdmin, async (_req, res) => {
+    try {
+      await paymentMethodsService.getCached();
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.json({ ok: true, ...paymentMethodsService.getAdminMeta() });
+    } catch {
+      res.status(503).json({ error: 'تعذّر قراءة طرق الدفع' });
+    }
+  });
+
+  // Admin update endpoint: saves to Appwrite store_settings/main.paymentMethodsJson FIRST,
+  // then immediately refreshes in-memory server cache, disk cache, ETag, and public mirror.
+  app.put(
+    '/api/admin/payment-methods',
+    requireAdmin,
+    express.json({ limit: '512kb' }),
+    async (req: AuthedRequest, res) => {
+      try {
+        const snap = await paymentMethodsService.saveAndRefreshCache(req.body?.paymentMethods);
+        res.setHeader('Cache-Control', 'no-store, private');
+        res.setHeader('ETag', snap.etag);
+        res.json({
+          ok: true,
+          ...paymentMethodsService.getPublicPayload(snap),
+          catalogCacheVersion,
+          source: snap.source,
+          expiresAt: new Date(snap.expiresAt).toISOString(),
+        });
+      } catch (err) {
+        const statusCode =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number((err as { statusCode?: unknown }).statusCode) || 500
+            : 500;
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        const msg = err instanceof Error ? err.message : 'تعذّر حفظ طرق الدفع';
+        res.status(statusCode).json(code ? { error: msg, code } : { error: msg });
+      }
+    },
+  );
+
+  // Admin cache-sync endpoint: refreshes in-memory server cache, disk cache, ETag, and public mirror
+  // immediately after an authenticated Admin session saves store_settings/main.paymentMethodsJson via Appwrite SDK.
+  app.post(
+    '/api/admin/payment-methods/sync',
+    requireAdmin,
+    express.json({ limit: '512kb' }),
+    (req: AuthedRequest, res) => {
+      try {
+        const snap = paymentMethodsService.syncCacheAfterClientSave(req.body?.paymentMethods);
+        res.setHeader('Cache-Control', 'no-store, private');
+        res.setHeader('ETag', snap.etag);
+        res.json({
+          ok: true,
+          ...paymentMethodsService.getPublicPayload(snap),
+          catalogCacheVersion,
+          source: snap.source,
+          expiresAt: new Date(snap.expiresAt).toISOString(),
+        });
+      } catch (err) {
+        const statusCode =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number((err as { statusCode?: unknown }).statusCode) || 500
+            : 500;
+        const msg = err instanceof Error ? err.message : 'تعذّر تحديث كاش طرق الدفع';
+        res.status(statusCode).json({ error: msg });
+      }
+    },
+  );
+
+  app.get('/api/admin/local-overrides', requireAdmin, (_req, res) => {
+    const overrides = readLocalOverrides();
+    const current = readPublicCatalogSource();
+    const settingsOffer =
+      current.settings && typeof current.settings.newYearOffer === 'object'
+        ? (current.settings.newYearOffer as Record<string, unknown>)
+        : undefined;
+    const pmMeta = paymentMethodsService.getAdminMeta();
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.json({
+      ok: true,
+      trashedProducts: overrides.trashedProducts,
+      permanentlyExcludedIds: overrides.permanentlyExcludedIds,
+      outOfStockIds: overrides.outOfStockIds,
+      newYearOffer: overrides.newYearOffer || settingsOffer || null,
+      paymentMethods: pmMeta.paymentMethods.length > 0 ? pmMeta.paymentMethods : (overrides.paymentMethods || null),
+      localImages: listLocalStoreImages(),
+    });
+  });
+
+  app.post('/api/admin/publish-catalog', requireAdmin, express.json({ limit: '4mb' }), async (req: AuthedRequest, res) => {
+    const action = String(req.body?.action || '').trim();
+    if (action === 'update-payment-methods' && Array.isArray(req.body?.paymentMethods)) {
+      try {
+        const snap = await paymentMethodsService.saveAndRefreshCache(req.body.paymentMethods);
+        res.setHeader('Cache-Control', 'no-store, private');
+        res.setHeader('ETag', snap.etag);
+        res.json({
+          ok: true,
+          ...paymentMethodsService.getPublicPayload(snap),
+          catalogCacheVersion,
+          source: snap.source,
+          expiresAt: new Date(snap.expiresAt).toISOString(),
+        });
+      } catch (err) {
+        const statusCode =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number((err as { statusCode?: unknown }).statusCode) || 500
+            : 500;
+        const msg = err instanceof Error ? err.message : 'تعذّر حفظ طرق الدفع';
+        res.status(statusCode).json({ error: msg });
+      }
+      return;
+    }
+    const current = readPublicCatalogSource();
+    const overrides = readLocalOverrides();
+    const nextSettings: Record<string, unknown> = { ...(current.settings || {}) };
+    let nextCategories: Array<Record<string, unknown>> = [...(current.categories || [])];
+    let nextProducts: Array<Record<string, unknown>> = [...(current.products || [])];
+    let overridesChanged = false;
+    const outOfStockSet = new Set<string>(overrides.outOfStockIds);
+    const permanentlyExcludedSet = new Set<string>(overrides.permanentlyExcludedIds);
+    const actorName = String(req.authIdentity?.username || req.authIdentity?.email || req.authIdentity?.role || 'admin');
+
+    const sanitizeProductRecord = (raw: Record<string, unknown>): Record<string, unknown> | null => {
+      const id = str(raw.id || raw.sku, 128);
+      const sku = str(raw.sku || raw.id, 128);
+      const name = str(raw.name, 240);
+      if (!id || !name) return null;
+      const images = Array.isArray(raw.images)
+        ? raw.images.map(sanitizePublicMediaUrl).filter(Boolean).slice(0, 12)
+        : [];
+      const mainImg = sanitizePublicMediaUrl(raw.image) || images[0] || '';
+      const features = Array.isArray(raw.features)
+        ? raw.features.map((f) => str(f, 240)).filter(Boolean).slice(0, 100)
+        : [];
+      const explicitOutOfStock = typeof raw.outOfStock === 'boolean' ? raw.outOfStock : undefined;
+      const resolvedOutOfStock =
+        explicitOutOfStock !== undefined
+          ? explicitOutOfStock
+          : outOfStockSet.has(id) || outOfStockSet.has(sku);
+      const resolvedPrice = Math.max(0, Number(raw.price) || 0);
+      const out: Record<string, unknown> = {
+        id,
+        sku,
+        name,
+        category: str(raw.category || 'headphones', 128),
+        price: resolvedPrice,
+        badge: str(raw.badge, 80),
+        rating: Math.max(0, Math.min(5, Number(raw.rating) || 0)),
+        ownerRating: Math.max(0, Math.min(5, Number(raw.ownerRating) || 0)),
+        desc: str(raw.desc, 4000),
+        features,
+        image: mainImg,
+        images: images.length ? images : (mainImg ? [mainImg] : []),
+        credit: str(raw.credit || 'New Tech', 120),
+        outOfStock: Boolean(resolvedOutOfStock),
+        createdAt: str(raw.createdAt || new Date().toISOString(), 64),
+      };
+      const rawOld =
+        raw.oldPrice !== undefined && raw.oldPrice !== null && String(raw.oldPrice).trim() !== ''
+          ? Number(raw.oldPrice)
+          : NaN;
+      out.oldPrice = Number.isFinite(rawOld) && rawOld > resolvedPrice ? rawOld : null;
+      if (typeof raw.sortOrder === 'number' && Number.isFinite(raw.sortOrder)) {
+        out.sortOrder = Math.round(raw.sortOrder);
+      }
+      return out;
+    };
+
+    const sanitizeCategoryRecord = (raw: Record<string, unknown>): Record<string, unknown> | null => {
+      const key = str(raw.key || raw.id, 128);
+      const label = str(raw.label, 160);
+      if (!key || !label) return null;
+      return {
+        id: str(raw.id || key, 128),
+        key,
+        label,
+        blurb: str(raw.blurb, 240),
+        icon: str(raw.icon || 'other', 60),
+        iconImage: sanitizePublicMediaUrl(raw.iconImage),
+        order: Number(raw.order) || 1,
+        parent: str(raw.parent, 128),
+      };
+    };
+
+    const matchesProductRef = (p: Record<string, unknown>, ref: string): boolean => {
+      const cleanRef = ref.trim();
+      if (!cleanRef) return false;
+      return String(p.id || '').trim() === cleanRef || String(p.sku || '').trim() === cleanRef;
+    };
+
+    if (action === 'upsert-product' && req.body?.product && typeof req.body.product === 'object') {
+      const rawProd = req.body.product as Record<string, unknown>;
+      const clean = sanitizeProductRecord(rawProd);
+      if (!clean) {
+        res.status(400).json({ error: 'بيانات المنتج غير مكتملة' });
+        return;
+      }
+      const cleanId = String(clean.id);
+      const cleanSku = String(clean.sku);
+      const isTrashed = overrides.trashedProducts.some(
+        (t) => matchesProductRef(t.product, cleanId) || matchesProductRef(t.product, cleanSku),
+      );
+      if (isTrashed || permanentlyExcludedSet.has(cleanId) || permanentlyExcludedSet.has(cleanSku)) {
+        res.status(409).json({ error: 'هذا المنتج موجود في سلة المحذوفات؛ استرجعه أولًا قبل التعديل' });
+        return;
+      }
+      if (isAppwriteServerConfigured()) {
+        try {
+          await upsertAppwriteProductFromServer(clean as unknown as Product);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'فشل الاتصال بقاعدة بيانات Appwrite';
+          res.status(502).json({ error: `تعذّر حفظ المنتج في قاعدة البيانات (Appwrite): ${msg}` });
+          return;
+        }
+      }
+      if (typeof rawProd.outOfStock === 'boolean') {
+        if (rawProd.outOfStock) {
+          outOfStockSet.add(cleanId);
+          outOfStockSet.add(cleanSku);
+        } else {
+          outOfStockSet.delete(cleanId);
+          outOfStockSet.delete(cleanSku);
+        }
+        overrides.outOfStockIds = Array.from(outOfStockSet);
+        overridesChanged = true;
+      }
+      const idx = nextProducts.findIndex(
+        (p) => matchesProductRef(p, cleanId) || matchesProductRef(p, cleanSku),
+      );
+      if (idx >= 0) {
+        nextProducts[idx] = clean;
+      } else {
+        nextProducts = [clean, ...nextProducts];
+      }
+    } else if (action === 'soft-delete-product' || action === 'delete-product') {
+      const rawProd = req.body?.product && typeof req.body.product === 'object'
+        ? (req.body.product as Record<string, unknown>)
+        : null;
+      const targetId = str(req.body?.id || rawProd?.id || rawProd?.sku, 128);
+      if (!targetId) {
+        res.status(400).json({ error: 'معرّف المنتج مطلوب' });
+        return;
+      }
+      const existingProd =
+        nextProducts.find((p) => matchesProductRef(p, targetId)) ||
+        (rawProd ? sanitizeProductRecord(rawProd) : null);
+      if (existingProd) {
+        const eid = String(existingProd.id || targetId);
+        const esku = String(existingProd.sku || targetId);
+        const alreadyTrashed = overrides.trashedProducts.some(
+          (t) => matchesProductRef(t.product, eid) || matchesProductRef(t.product, esku),
+        );
+        if (!alreadyTrashed) {
+          overrides.trashedProducts.unshift({
+            product: existingProd,
+            deletedAt: new Date().toISOString(),
+            deletedBy: actorName,
+          });
+          overridesChanged = true;
+        }
+        nextProducts = nextProducts.filter(
+          (p) => !matchesProductRef(p, eid) && !matchesProductRef(p, esku),
+        );
+      } else {
+        nextProducts = nextProducts.filter((p) => !matchesProductRef(p, targetId));
+      }
+    } else if (action === 'restore-product' || action === 'restore-products' || action === 'restore-all-products') {
+      const idsToRestore: string[] =
+        action === 'restore-all-products'
+          ? overrides.trashedProducts.map((t) => String(t.product.id || t.product.sku || '')).filter(Boolean)
+          : action === 'restore-products' && Array.isArray(req.body?.ids)
+            ? (req.body.ids as unknown[]).map((v) => str(v, 128)).filter(Boolean)
+            : [str(req.body?.id, 128)].filter(Boolean);
+      if (idsToRestore.length === 0) {
+        res.status(400).json({ error: 'لا توجد منتجات محددة للاسترجاع' });
+        return;
+      }
+      const restoreSet = new Set(idsToRestore);
+      const remainingTrash: typeof overrides.trashedProducts = [];
+      for (const entry of overrides.trashedProducts) {
+        const pid = String(entry.product.id || '').trim();
+        const psku = String(entry.product.sku || '').trim();
+        if (restoreSet.has(pid) || restoreSet.has(psku)) {
+          const clean = sanitizeProductRecord({
+            ...entry.product,
+            outOfStock:
+              Boolean(entry.product.outOfStock) || outOfStockSet.has(pid) || outOfStockSet.has(psku),
+          });
+          if (clean) {
+            const existsIdx = nextProducts.findIndex(
+              (p) => matchesProductRef(p, String(clean.id)) || matchesProductRef(p, String(clean.sku)),
+            );
+            if (existsIdx >= 0) {
+              nextProducts[existsIdx] = clean;
+            } else {
+              nextProducts = [clean, ...nextProducts];
+            }
+          }
+          permanentlyExcludedSet.delete(pid);
+          permanentlyExcludedSet.delete(psku);
+          overridesChanged = true;
+        } else {
+          remainingTrash.push(entry);
+        }
+      }
+      overrides.trashedProducts = remainingTrash;
+      overrides.permanentlyExcludedIds = Array.from(permanentlyExcludedSet);
+    } else if (action === 'permanent-delete-product') {
+      const targetId = str(req.body?.id, 128);
+      if (!targetId) {
+        res.status(400).json({ error: 'معرّف المنتج مطلوب' });
+        return;
+      }
+      const matchEntry = overrides.trashedProducts.find((t) => matchesProductRef(t.product, targetId));
+      const pid = String(matchEntry?.product.id || targetId).trim();
+      const psku = String(matchEntry?.product.sku || targetId).trim();
+      overrides.trashedProducts = overrides.trashedProducts.filter(
+        (t) => !matchesProductRef(t.product, pid) && !matchesProductRef(t.product, psku),
+      );
+      permanentlyExcludedSet.add(pid);
+      if (psku) permanentlyExcludedSet.add(psku);
+      overrides.permanentlyExcludedIds = Array.from(permanentlyExcludedSet);
+      nextProducts = nextProducts.filter(
+        (p) => !matchesProductRef(p, pid) && !matchesProductRef(p, psku),
+      );
+      overridesChanged = true;
+    } else if (action === 'set-out-of-stock') {
+      const targetId = str(req.body?.id, 128);
+      const isOut = Boolean(req.body?.outOfStock);
+      if (!targetId) {
+        res.status(400).json({ error: 'معرّف المنتج مطلوب' });
+        return;
+      }
+      const idx = nextProducts.findIndex((p) => matchesProductRef(p, targetId));
+      const matched = idx >= 0 ? nextProducts[idx] : null;
+      const pid = String(matched?.id || targetId).trim();
+      const psku = String(matched?.sku || targetId).trim();
+      if (isOut) {
+        outOfStockSet.add(pid);
+        if (psku) outOfStockSet.add(psku);
+      } else {
+        outOfStockSet.delete(pid);
+        if (psku) outOfStockSet.delete(psku);
+      }
+      overrides.outOfStockIds = Array.from(outOfStockSet);
+      overridesChanged = true;
+      if (idx >= 0) {
+        nextProducts[idx] = { ...nextProducts[idx], outOfStock: isOut };
+      }
+    } else if (action === 'update-new-year-offer' && req.body?.newYearOffer && typeof req.body.newYearOffer === 'object') {
+      const cleanOffer = sanitizeNewYearOffer(req.body.newYearOffer);
+      nextSettings.newYearOffer = cleanOffer;
+      overrides.newYearOffer = cleanOffer;
+      overridesChanged = true;
+    } else if (action === 'upsert-category' && req.body?.category && typeof req.body.category === 'object') {
+      const clean = sanitizeCategoryRecord(req.body.category as Record<string, unknown>);
+      if (!clean) {
+        res.status(400).json({ error: 'بيانات القسم غير مكتملة' });
+        return;
+      }
+      if (isAppwriteServerConfigured()) {
+        try {
+          await upsertAppwriteCategoryFromServer(clean as unknown as Category);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'فشل الاتصال بقاعدة بيانات Appwrite';
+          res.status(502).json({ error: `تعذّر حفظ القسم في قاعدة البيانات (Appwrite): ${msg}` });
+          return;
+        }
+      }
+      const idx = nextCategories.findIndex(
+        (c) => String(c.id || '') === String(clean.id) || String(c.key || '') === String(clean.key),
+      );
+      if (idx >= 0) {
+        nextCategories[idx] = clean;
+      } else {
+        nextCategories.push(clean);
+      }
+      nextCategories.sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+    } else if (action === 'delete-category') {
+      const targetId = str(req.body?.id, 128);
+      if (!targetId) {
+        res.status(400).json({ error: 'معرّف القسم مطلوب' });
+        return;
+      }
+      if (isAppwriteServerConfigured()) {
+        try {
+          await deleteAppwriteCategoryFromServer(targetId);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'فشل الاتصال بقاعدة بيانات Appwrite';
+          res.status(502).json({ error: `تعذّر حذف القسم من قاعدة البيانات (Appwrite): ${msg}` });
+          return;
+        }
+      }
+      nextCategories = nextCategories.filter(
+        (c) => String(c.id || '') !== targetId && String(c.key || '') !== targetId,
+      );
+    } else if (action === 'update-settings' && req.body?.settings && typeof req.body.settings === 'object') {
+      const incoming = req.body.settings as Record<string, unknown>;
+      const existingNewYearOffer = nextSettings.newYearOffer;
+      const existingPaymentMethods = overrides.paymentMethods || nextSettings.paymentMethods;
+      Object.assign(nextSettings, incoming);
+      if (incoming.newYearOffer && typeof incoming.newYearOffer === 'object') {
+        const cleanOffer = sanitizeNewYearOffer(incoming.newYearOffer);
+        nextSettings.newYearOffer = cleanOffer;
+        overrides.newYearOffer = cleanOffer;
+        overridesChanged = true;
+      } else if (existingNewYearOffer) {
+        nextSettings.newYearOffer = existingNewYearOffer;
+      }
+      // Always preserve local extended payment methods (logos/direct URLs/order) when cloud settings save runs.
+      if (Array.isArray(existingPaymentMethods) && existingPaymentMethods.length > 0) {
+        const hasExtendedLocal = existingPaymentMethods.some(
+          (m) =>
+            m &&
+            typeof m === 'object' &&
+            ('logo' in (m as Record<string, unknown>) ||
+              'paymentUrl' in (m as Record<string, unknown>) ||
+              'checkoutUrl' in (m as Record<string, unknown>)),
+        );
+        const incomingHasExtended =
+          Array.isArray(incoming.paymentMethods) &&
+          incoming.paymentMethods.some(
+            (m) =>
+              m &&
+              typeof m === 'object' &&
+              ('logo' in (m as Record<string, unknown>) ||
+                'paymentUrl' in (m as Record<string, unknown>) ||
+                'checkoutUrl' in (m as Record<string, unknown>)),
+          );
+        if (hasExtendedLocal && !incomingHasExtended) {
+          nextSettings.paymentMethods = existingPaymentMethods;
+        }
+      }
+      nextSettings.logo = sanitizePublicMediaUrl(nextSettings.logo);
+      nextSettings.heroImage = sanitizePublicMediaUrl(nextSettings.heroImage);
+      nextSettings.promoPopupMediaUrl = sanitizePublicMediaUrl(nextSettings.promoPopupMediaUrl);
+      if (Array.isArray(nextSettings.promoOffers)) {
+        nextSettings.promoOffers = nextSettings.promoOffers.map((o) =>
+          o && typeof o === 'object'
+            ? { ...(o as Record<string, unknown>), mediaUrl: sanitizePublicMediaUrl((o as Record<string, unknown>).mediaUrl) }
+            : o,
+        );
+      }
+      if (isAppwriteServerConfigured()) {
+        try {
+          await saveAppwriteSettingsFromServer(nextSettings as unknown as Partial<StoreSettings>);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'فشل الاتصال بقاعدة بيانات Appwrite';
+          res.status(502).json({ error: `تعذّر حفظ الإعدادات في قاعدة البيانات (Appwrite): ${msg}` });
+          return;
+        }
+      }
+    } else if (action === 'reorder-products' && Array.isArray(req.body?.orderIds)) {
+      const rank = new Map<string, number>();
+      (req.body.orderIds as unknown[]).forEach((rawId, idx) => {
+        const key = String(rawId || '').trim();
+        if (key && !rank.has(key)) rank.set(key, idx);
+      });
+      nextProducts = nextProducts
+        .map((p, idx) => {
+          const r = rank.get(String(p.id || '')) ?? rank.get(String(p.sku || ''));
+          return { ...p, sortOrder: r !== undefined ? r : rank.size + idx };
+        })
+        .sort((a, b) => Number(a.sortOrder ?? 999999) - Number(b.sortOrder ?? 999999));
+      if (isAppwriteServerConfigured()) {
+        try {
+          await updateAppwriteProductsOrderFromServer(
+            (req.body.orderIds as unknown[]).map((v) => String(v || '').trim()).filter(Boolean),
+            nextProducts as unknown as Product[],
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'فشل الاتصال بقاعدة بيانات Appwrite';
+          res.status(502).json({ error: `تعذّر حفظ ترتيب المنتجات في قاعدة البيانات (Appwrite): ${msg}` });
+          return;
+        }
+      }
+    } else {
+      res.status(400).json({ error: 'نوع التحديث غير صالح' });
+      return;
+    }
+
+    // Never allow trashed or permanently excluded IDs to leak into the public catalog.
+    const allExcluded = new Set<string>([
+      ...overrides.permanentlyExcludedIds,
+      ...overrides.trashedProducts.flatMap((t) => [
+        String(t.product?.id || '').trim(),
+        String(t.product?.sku || '').trim(),
+      ]),
+    ]);
+    nextProducts = deduplicateAndNormalizeProducts(nextProducts, overrides).filter(
+      (p) => !allExcluded.has(String(p.id || '').trim()) && !allExcluded.has(String(p.sku || '').trim()),
+    );
+    nextCategories = deduplicateCategoriesList(nextCategories);
+
+    if (overridesChanged) {
+      writeLocalOverrides(overrides);
+    }
+
+    const exportedAt = new Date().toISOString();
+    const payload = {
+      version: 4,
+      source: 'auto-admin-sync',
+      staticCatalog: true,
+      exportedAt,
+      settings: nextSettings,
+      categories: nextCategories,
+      products: nextProducts,
+    };
+    const jsonStr = JSON.stringify(payload, null, 2);
+    try {
+      writeFileAtomic(CATALOG_FALLBACK_PATH, jsonStr);
+      for (const distDir of getExistingDistDirs()) {
+        writeFileAtomic(path.join(distDir, 'catalog-fallback.json'), jsonStr);
+      }
+      const storeDb = readStoreDb();
+      storeDb.settings = nextSettings;
+      storeDb.categories = nextCategories;
+      storeDb.products = nextProducts;
+      storeDb.seededAt = exportedAt;
+      writeStoreDb(storeDb);
+    } catch (err) {
+      console.error('publish-catalog write failed:', err);
+      res.status(500).json({ error: 'تعذّر حفظ وتحديث ملفات الكتالوج المنشورة على الخادم' });
+      return;
+    }
+    try {
+      rebuildPublicSitemap(nextCategories, nextProducts);
+    } catch {
+      // non-fatal SEO rebuild
+    }
+    staticCatalogMemo = null;
+    catalogSyncedAt = Date.now();
+    const bumped = bumpCatalogCacheVersion(`publish-${action}`, false);
+
+    res.json({
+      ok: true,
+      persistedToAppwrite: isAppwriteServerConfigured(),
+      databaseId: APPWRITE_SERVER_CONFIG.databaseId,
+      productsCount: nextProducts.length,
+      categoriesCount: nextCategories.length,
+      trashedCount: overrides.trashedProducts.length,
+      outOfStockCount: overrides.outOfStockIds.length,
+      trashedProducts: overrides.trashedProducts,
+      outOfStockIds: overrides.outOfStockIds,
+      permanentlyExcludedIds: overrides.permanentlyExcludedIds,
+      newYearOffer: overrides.newYearOffer || nextSettings.newYearOffer || null,
+      exportedAt,
+      cacheVersion: bumped.version,
+    });
+  });
+
+  // Always serve latest catalog-fallback.json cleanly (revalidate via ETag so Admin updates appear immediately)
+  app.get('/catalog-fallback.json', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    if (fs.existsSync(CATALOG_FALLBACK_PATH)) {
+      res.sendFile(CATALOG_FALLBACK_PATH);
+      return;
+    }
+    next();
+  });
+
+  // Serve store images cleanly from public/store-images and dist folders; NEVER fall through to SPA HTML on missing files!
+  const storeImageStaticOpts = { index: false, fallthrough: true };
+  app.use('/store-images', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
+    next();
+  });
+  app.use('/store-images', express.static(PUBLIC_STORE_IMAGES_DIR, storeImageStaticOpts));
+  app.use('/store-images', express.static(DIST_STORE_IMAGES_DIR, storeImageStaticOpts));
+  app.use('/store-images', express.static(path.resolve(DIST_STORE_DIR, 'store-images'), storeImageStaticOpts));
+  app.use('/store-images', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(404).end();
   });
 
   let appwriteStartupState: {
@@ -2039,6 +3582,8 @@ async function startServer() {
       'Allow: /privacy',
       'Disallow: /admin',
       'Disallow: /admin/',
+      'Disallow: /admin-app',
+      'Disallow: /admin-app/',
       'Disallow: /owner',
       'Disallow: /owner/',
       'Disallow: /api/',
@@ -2133,6 +3678,19 @@ async function startServer() {
         return next();
       }
       try {
+        const isAdminAppRequest =
+          isAdminHostRequest(req) || p === '/admin-app' || p.startsWith('/admin-app/');
+        if (isAdminAppRequest) {
+          const adminIndexPath = path.join(ROOT_DIR, 'admin', 'index.html');
+          const rawAdminHtml = fs.readFileSync(adminIndexPath, 'utf8');
+          const transformedAdmin = await vite.transformIndexHtml('/admin/index.html', rawAdminHtml);
+          res.status(200);
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+          res.setHeader('Cache-Control', 'no-store, max-age=0');
+          res.send(transformedAdmin);
+          return;
+        }
         const indexPath = path.join(ROOT_DIR, 'index.html');
         const rawHtml = fs.readFileSync(indexPath, 'utf8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
@@ -2146,18 +3704,61 @@ async function startServer() {
 
     app.use(vite.middlewares);
   } else {
-    const distDir = path.join(ROOT_DIR, 'dist');
-    const distIndexPath = path.join(distDir, 'index.html');
-    app.use(express.static(distDir, { index: false }));
+    const storeDistDir = fs.existsSync(path.join(ROOT_DIR, 'dist-store'))
+      ? path.join(ROOT_DIR, 'dist-store')
+      : path.join(ROOT_DIR, 'dist');
+    const storeDistIndexPath = path.join(storeDistDir, 'index.html');
+    const adminDistDir = path.join(ROOT_DIR, 'dist-admin');
+    const adminDistIndexPath = path.join(adminDistDir, 'index.html');
+
+    const staticOptions = {
+      index: false,
+      setHeaders: (res: Response, filePath: string) => {
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (/\.(png|jpe?g|webp|gif|svg|ico|woff2?)$/i.test(filePath)) {
+          res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
+        }
+      },
+    };
+
+    // Host-based or /admin-app static asset resolution for separated Admin Dashboard build
+    if (fs.existsSync(adminDistDir)) {
+      app.use((req, res, next) => {
+        if (isAdminHostRequest(req)) {
+          express.static(adminDistDir, staticOptions)(req, res, next);
+          return;
+        }
+        next();
+      });
+      const adminAssetsDir = path.join(adminDistDir, 'assets');
+      if (fs.existsSync(adminAssetsDir)) {
+        app.use('/assets', express.static(adminAssetsDir, staticOptions));
+      }
+      app.use('/admin-app', express.static(adminDistDir, staticOptions));
+    }
+
+    app.use(express.static(storeDistDir, staticOptions));
+
     app.get('*', (req, res) => {
-      if (fs.existsSync(distIndexPath)) {
-        const html = fs.readFileSync(distIndexPath, 'utf8');
+      const p = req.path || '/';
+      const isAdminAppRequest =
+        isAdminHostRequest(req) || p === '/admin-app' || p.startsWith('/admin-app/');
+      if (isAdminAppRequest && fs.existsSync(adminDistIndexPath)) {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+        res.setHeader('Cache-Control', 'no-store, max-age=0');
+        res.sendFile(adminDistIndexPath);
+        return;
+      }
+      if (fs.existsSync(storeDistIndexPath)) {
+        const html = fs.readFileSync(storeDistIndexPath, 'utf8');
         const db = readStoreDb();
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.send(injectRouteSeoHtml(html, req, db));
         return;
       }
-      res.sendFile(distIndexPath);
+      res.sendFile(storeDistIndexPath);
     });
   }
 
@@ -2193,12 +3794,35 @@ async function startServer() {
         });
       }
       const payload = loadAppwriteBootstrapBackupPayload();
-      const expectedProductsCount = Math.max(48, payload?.products?.length || 0);
       const { databases } = createAppwriteServerServices();
       const existingProducts = await databases
-        .listDocuments(schema.databaseId, APPWRITE_COLLECTIONS.products, [Query.limit(100)])
+        .listDocuments(schema.databaseId, APPWRITE_COLLECTIONS.products, [Query.limit(1)])
         .catch(() => null);
-      if (existingProducts && existingProducts.total >= expectedProductsCount) {
+      if (existingProducts && existingProducts.total > 0) {
+        // Hydrate server catalog snapshot cleanly from resolved Appwrite DB on startup
+        if (existingProducts.total >= 130) {
+          catalogSyncedAt = 0;
+          await syncCatalogFromAppwrite();
+          const syncedDb = readStoreDb();
+          if (syncedDb.products.length >= 130) {
+            const exportedAt = new Date().toISOString();
+            const mirrorPayload = {
+              version: 4,
+              source: 'appwrite-startup-sync',
+              staticCatalog: true,
+              exportedAt,
+              settings: syncedDb.settings,
+              categories: deduplicateCategoriesList(syncedDb.categories),
+              products: deduplicateAndNormalizeProducts(syncedDb.products, readLocalOverrides()),
+            };
+            const mirrorJson = JSON.stringify(mirrorPayload, null, 2);
+            writeFileAtomic(CATALOG_FALLBACK_PATH, mirrorJson);
+            for (const distDir of getExistingDistDirs()) {
+              writeFileAtomic(path.join(distDir, 'catalog-fallback.json'), mirrorJson);
+            }
+            staticCatalogMemo = null;
+          }
+        }
         let initialBackupId: string | null = null;
         if (isBackupEncryptionConfigured()) {
           const existingBackups = await listEncryptedBackups().catch(() => []);
@@ -2213,6 +3837,7 @@ async function startServer() {
           status: 'skipped',
           error: null,
           result: {
+            databaseId: schema.databaseId,
             existingProducts: existingProducts.total,
             sharedBackupBucket: schema.sharedBackupBucket,
             mediaBucketId: schema.mediaBucketId,

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80" width="240" height="80" role="img" aria-label="Fawry">
+  <defs>
+    <linearGradient id="fwYellow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFD43B"/>
+      <stop offset="100%" stop-color="#F7A600"/>
+    </linearGradient>
+  </defs>
+  <rect width="240" height="80" rx="14" fill="url(#fwYellow)"/>
+  <g transform="translate(18, 16)">
+    <rect width="48" height="48" rx="12" fill="#0057A8"/>
+    <path d="M13 18h22v5H19v5h13v5H19v9h-6V18z" fill="#FFD43B"/>
+    <circle cx="35" cy="37" r="4" fill="#FFFFFF"/>
+  </g>
+  <text x="78" y="44" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif" font-size="29" font-weight="900" fill="#004C97" letter-spacing="-0.5">Fawry</text>
+  <text x="79" y="60" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif" font-size="10.5" font-weight="700" fill="#004C97" opacity="0.82" letter-spacing="1.4">PAY &amp; CHECKOUT</text>
+</svg>

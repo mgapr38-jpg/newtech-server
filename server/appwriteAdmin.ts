@@ -46,14 +46,118 @@ import type {
   StoreSettings,
 } from '../src/types';
 
+const rawConfiguredDatabaseId = (
+  process.env.APPWRITE_DATABASE_ID ||
+  process.env.VITE_APPWRITE_DATABASE_ID ||
+  'new_tech_db'
+).trim();
+
+const rawConfiguredMediaBucketId = (
+  process.env.APPWRITE_MEDIA_BUCKET_ID ||
+  process.env.APPWRITE_BUCKET_ID ||
+  process.env.VITE_APPWRITE_MEDIA_BUCKET_ID ||
+  ''
+).trim();
+
 export const APPWRITE_SERVER_CONFIG = {
   endpoint: (process.env.APPWRITE_ENDPOINT || process.env.VITE_APPWRITE_ENDPOINT || 'https://fra.cloud.appwrite.io/v1').trim(),
   projectId: (process.env.APPWRITE_PROJECT_ID || process.env.VITE_APPWRITE_PROJECT_ID || '6b0c9f530016e1a1b5c7').trim(),
   apiKey: (process.env.APPWRITE_API_KEY || '').trim(),
-  databaseId: (process.env.APPWRITE_DATABASE_ID || process.env.VITE_APPWRITE_DATABASE_ID || 'newtech_db').trim(),
-  mediaBucketId: (process.env.APPWRITE_MEDIA_BUCKET_ID || process.env.VITE_APPWRITE_MEDIA_BUCKET_ID || 'store_media').trim(),
+  configuredDatabaseId: rawConfiguredDatabaseId,
+  databaseId: rawConfiguredDatabaseId,
+  configuredMediaBucketId: rawConfiguredMediaBucketId,
+  mediaBucketId: rawConfiguredMediaBucketId || '6b0cb04e002b79f27ad9',
   backupBucketId: (process.env.APPWRITE_BACKUP_BUCKET_ID || 'store_backups_encrypted').trim(),
 };
+
+let resolvedDbDone = false;
+let resolveDbPromise: Promise<string> | null = null;
+let resolvedMediaBucketInfo: { bucketId: string; fileSecurity: boolean } | null = null;
+let resolveMediaBucketPromise: Promise<{ bucketId: string; fileSecurity: boolean }> | null = null;
+
+export async function resolveActiveDatabaseId(): Promise<string> {
+  if (!isAppwriteServerConfigured()) return APPWRITE_SERVER_CONFIG.databaseId;
+  if (resolvedDbDone) return APPWRITE_SERVER_CONFIG.databaseId;
+  if (resolveDbPromise) return resolveDbPromise;
+
+  resolveDbPromise = (async () => {
+    try {
+      const { databases } = createAppwriteServerServices();
+      const dbList = await databases.list();
+      const found = dbList.databases || [];
+      const hasNewTech = found.some((d) => d.$id === 'new_tech_db');
+      const hasConfigured = found.some((d) => d.$id === APPWRITE_SERVER_CONFIG.configuredDatabaseId);
+
+      if (hasNewTech && APPWRITE_SERVER_CONFIG.configuredDatabaseId === '6b0cadb500331695d017') {
+        const probe = await databases
+          .listDocuments('new_tech_db', APPWRITE_COLLECTIONS.products, [Query.limit(1)])
+          .catch(() => null);
+        if ((probe?.total || 0) >= 121) {
+          APPWRITE_SERVER_CONFIG.databaseId = 'new_tech_db';
+          resolvedDbDone = true;
+          return APPWRITE_SERVER_CONFIG.databaseId;
+        }
+      }
+
+      if (!hasConfigured && hasNewTech) {
+        APPWRITE_SERVER_CONFIG.databaseId = 'new_tech_db';
+      } else if (!hasConfigured && found.length === 1) {
+        APPWRITE_SERVER_CONFIG.databaseId = found[0].$id;
+      }
+      resolvedDbDone = true;
+    } catch {
+      // Keep configured fallback if offline/transient error
+    } finally {
+      resolveDbPromise = null;
+    }
+    return APPWRITE_SERVER_CONFIG.databaseId;
+  })();
+
+  return resolveDbPromise;
+}
+
+export async function resolveActiveMediaBucketId(): Promise<{ bucketId: string; fileSecurity: boolean }> {
+  if (!isAppwriteServerConfigured()) {
+    return { bucketId: APPWRITE_SERVER_CONFIG.mediaBucketId, fileSecurity: true };
+  }
+  if (resolvedMediaBucketInfo) return resolvedMediaBucketInfo;
+  if (resolveMediaBucketPromise) return resolveMediaBucketPromise;
+
+  resolveMediaBucketPromise = (async () => {
+    try {
+      const { storage } = createAppwriteServerServices();
+      const bucketList = await storage.listBuckets();
+      const enabledBuckets = (bucketList.buckets || []).filter((b) => Boolean(b.enabled));
+      const byId = new Map(enabledBuckets.map((b) => [b.$id, b]));
+
+      const preferred =
+        (APPWRITE_SERVER_CONFIG.configuredMediaBucketId && byId.get(APPWRITE_SERVER_CONFIG.configuredMediaBucketId)) ||
+        byId.get('6b0cb04e002b79f27ad9') ||
+        byId.get('store_media') ||
+        enabledBuckets.find((b) => b.$id !== APPWRITE_SERVER_CONFIG.backupBucketId) ||
+        enabledBuckets[0];
+
+      if (preferred) {
+        APPWRITE_SERVER_CONFIG.mediaBucketId = preferred.$id;
+        resolvedMediaBucketInfo = {
+          bucketId: preferred.$id,
+          fileSecurity: Boolean(preferred.fileSecurity),
+        };
+        return resolvedMediaBucketInfo;
+      }
+    } catch {
+      // Keep configured fallback if transient error
+    } finally {
+      resolveMediaBucketPromise = null;
+    }
+    return {
+      bucketId: APPWRITE_SERVER_CONFIG.mediaBucketId,
+      fileSecurity: APPWRITE_SERVER_CONFIG.mediaBucketId === '6b0cb04e002b79f27ad9',
+    };
+  })();
+
+  return resolveMediaBucketPromise;
+}
 
 export function isAppwriteServerConfigured(): boolean {
   return Boolean(APPWRITE_SERVER_CONFIG.projectId && APPWRITE_SERVER_CONFIG.apiKey);
@@ -67,6 +171,7 @@ export function getAppwriteStatusSummary() {
     projectIdSet: Boolean(APPWRITE_SERVER_CONFIG.projectId),
     apiKeySet: Boolean(APPWRITE_SERVER_CONFIG.apiKey),
     backupKeyConfigured: backupKeySet,
+    configuredDatabaseId: APPWRITE_SERVER_CONFIG.configuredDatabaseId,
     databaseId: APPWRITE_SERVER_CONFIG.databaseId,
     mediaBucketId: APPWRITE_SERVER_CONFIG.mediaBucketId,
     backupBucketId: APPWRITE_SERVER_CONFIG.backupBucketId,
@@ -95,11 +200,16 @@ export function isUsingSharedStorageBucket(): boolean {
 }
 
 export async function testAppwriteCloudConnection() {
+  if (isAppwriteServerConfigured()) {
+    await Promise.all([resolveActiveDatabaseId(), resolveActiveMediaBucketId()]);
+  }
   const summary = getAppwriteStatusSummary();
   const envFlags = {
     APPWRITE_PROJECT_ID: Boolean((process.env.APPWRITE_PROJECT_ID || '').trim()),
     APPWRITE_API_KEY: Boolean((process.env.APPWRITE_API_KEY || '').trim()),
     APPWRITE_ENDPOINT: Boolean((process.env.APPWRITE_ENDPOINT || '').trim()),
+    APPWRITE_DATABASE_ID: Boolean((process.env.APPWRITE_DATABASE_ID || '').trim()),
+    APPWRITE_BUCKET_ID: Boolean((process.env.APPWRITE_BUCKET_ID || process.env.APPWRITE_MEDIA_BUCKET_ID || '').trim()),
     BACKUP_ENCRYPTION_KEY: (process.env.BACKUP_ENCRYPTION_KEY || '').trim().length >= 16,
     VITE_APPWRITE_PROJECT_ID: Boolean((process.env.VITE_APPWRITE_PROJECT_ID || '').trim()),
     VITE_APPWRITE_ENDPOINT: Boolean((process.env.VITE_APPWRITE_ENDPOINT || '').trim()),
@@ -110,6 +220,7 @@ export async function testAppwriteCloudConnection() {
       ok: false,
       cloudReachable: false,
       endpoint: summary.endpoint,
+      configuredDatabaseId: APPWRITE_SERVER_CONFIG.configuredDatabaseId,
       targetDatabaseId: APPWRITE_SERVER_CONFIG.databaseId,
       resolvedMediaBucketId: APPWRITE_SERVER_CONFIG.mediaBucketId,
       resolvedBackupBucketId: APPWRITE_SERVER_CONFIG.backupBucketId,
@@ -199,6 +310,7 @@ export async function testAppwriteCloudConnection() {
       cloudReachable,
       endpoint: summary.endpoint,
       projectId: APPWRITE_SERVER_CONFIG.projectId,
+      configuredDatabaseId: APPWRITE_SERVER_CONFIG.configuredDatabaseId,
       targetDatabaseId: APPWRITE_SERVER_CONFIG.databaseId,
       resolvedMediaBucketId: APPWRITE_SERVER_CONFIG.mediaBucketId,
       resolvedBackupBucketId: APPWRITE_SERVER_CONFIG.backupBucketId,
@@ -218,6 +330,7 @@ export async function testAppwriteCloudConnection() {
       ok: false,
       cloudReachable: false,
       endpoint: summary.endpoint,
+      configuredDatabaseId: APPWRITE_SERVER_CONFIG.configuredDatabaseId,
       targetDatabaseId: APPWRITE_SERVER_CONFIG.databaseId,
       resolvedMediaBucketId: APPWRITE_SERVER_CONFIG.mediaBucketId,
       resolvedBackupBucketId: APPWRITE_SERVER_CONFIG.backupBucketId,
@@ -553,6 +666,7 @@ export async function ensureAppwriteSchema(): Promise<{
   collectionsEnsured: string[];
   bucketsEnsured: string[];
 }> {
+  await Promise.all([resolveActiveDatabaseId(), resolveActiveMediaBucketId()]);
   const { databases, storage, teams } = createAppwriteServerServices();
 
   let databaseCreated = false;
@@ -566,7 +680,10 @@ export async function ensureAppwriteSchema(): Promise<{
       if (!isPlanLimitError(createDbErr)) throw createDbErr;
       const dbList = await databases.list();
       if (!dbList.databases?.length) throw createDbErr;
-      APPWRITE_SERVER_CONFIG.databaseId = dbList.databases[0].$id;
+      const preferred =
+        dbList.databases.find((d) => d.$id === 'new_tech_db' || /new\s*tech\s*store/i.test(d.name || '')) ||
+        dbList.databases[0];
+      APPWRITE_SERVER_CONFIG.databaseId = preferred.$id;
     }
   }
   const dbId = APPWRITE_SERVER_CONFIG.databaseId;
@@ -579,9 +696,11 @@ export async function ensureAppwriteSchema(): Promise<{
 
   const bucketsEnsured: string[] = [];
 
-  // 1) Media bucket (adopts existing bucket automatically on Free plan's 1-bucket limit)
+  // 1) Media bucket (adopts existing bucket without modifying permissions or config)
+  let mediaBucketExisted = false;
   try {
     await storage.getBucket(APPWRITE_SERVER_CONFIG.mediaBucketId);
+    mediaBucketExisted = true;
   } catch {
     try {
       await storage.createBucket({
@@ -606,6 +725,7 @@ export async function ensureAppwriteSchema(): Promise<{
       const bucketList = await storage.listBuckets();
       if (!bucketList.buckets?.length) throw bucketErr;
       APPWRITE_SERVER_CONFIG.mediaBucketId = bucketList.buckets[0].$id;
+      mediaBucketExisted = true;
     }
   }
   bucketsEnsured.push(APPWRITE_SERVER_CONFIG.mediaBucketId);
@@ -638,10 +758,7 @@ export async function ensureAppwriteSchema(): Promise<{
   }
 
   const sharedBackupBucket = APPWRITE_SERVER_CONFIG.backupBucketId === APPWRITE_SERVER_CONFIG.mediaBucketId;
-  if (sharedBackupBucket) {
-    // CRITICAL SECURITY CONFIGURATION for single-bucket Free plan:
-    // Remove bucket-level public read and enforce fileSecurity=true so ONLY explicitly labeled
-    // media files are publicly readable while encrypted backups keep permissions=[] (Server API Key only).
+  if (sharedBackupBucket && !mediaBucketExisted) {
     const existing = await storage.getBucket(APPWRITE_SERVER_CONFIG.mediaBucketId);
     await storage.updateBucket({
       bucketId: APPWRITE_SERVER_CONFIG.mediaBucketId,
@@ -666,25 +783,14 @@ export async function ensureAppwriteSchema(): Promise<{
     let existingAttrs = new Set<string>();
     const processingAttrs: string[] = [];
     let existingIndexes = new Set<string>();
+    let collectionExisted = false;
     try {
       const col = await databases.getCollection(dbId, spec.id);
-      const specAttrMap = new Map(spec.attributes.map((a) => [a.key, a]));
+      collectionExisted = true;
       for (const rawAttr of col.attributes || []) {
-        const attrObj = rawAttr as unknown as { key?: string; status?: string; size?: number };
+        const attrObj = rawAttr as unknown as { key?: string; status?: string };
         const key = String(attrObj.key || '');
         if (!key) continue;
-        const matchedSpec = specAttrMap.get(key);
-        const needsOffPageTextUpgrade =
-          matchedSpec?.type === 'string' &&
-          matchedSpec.size >= 16384 &&
-          Number(attrObj.size || 0) > 0 &&
-          Number(attrObj.size || 0) < 16384;
-
-        if (attrObj.status === 'failed' || needsOffPageTextUpgrade) {
-          await databases.deleteAttribute(dbId, spec.id, key).catch(() => {});
-          await waitForAttributeDeleted(databases, dbId, spec.id, key);
-          continue;
-        }
         existingAttrs.add(key);
         if (attrObj.status && attrObj.status !== 'available') {
           processingAttrs.push(key);
@@ -695,6 +801,11 @@ export async function ensureAppwriteSchema(): Promise<{
       );
     } catch {
       await databases.createCollection(dbId, spec.id, spec.name, spec.permissions, spec.documentSecurity, true);
+    }
+
+    if (collectionExisted) {
+      collectionsEnsured.push(spec.id);
+      continue;
     }
 
     const newlyCreatedKeys: string[] = [...processingAttrs];
@@ -1037,6 +1148,9 @@ export async function verifyAppwriteJwtIdentity(jwt: string): Promise<{
 } | null> {
   if (!APPWRITE_SERVER_CONFIG.projectId || !jwt) return null;
   try {
+    if (isAppwriteServerConfigured()) {
+      await resolveActiveDatabaseId();
+    }
     const jwtClient = new Client()
       .setEndpoint(APPWRITE_SERVER_CONFIG.endpoint)
       .setProject(APPWRITE_SERVER_CONFIG.projectId)
@@ -1047,19 +1161,48 @@ export async function verifyAppwriteJwtIdentity(jwt: string): Promise<{
     const emailVerified = Boolean(user.emailVerification);
 
     let role: 'owner' | 'manager' | null = null;
-    if (isAppwriteServerConfigured()) {
-      const { databases } = createAppwriteServerServices();
+    const serverServices = isAppwriteServerConfigured() ? createAppwriteServerServices() : null;
+    const databases = serverServices ? serverServices.databases : new Databases(jwtClient);
+
+    try {
+      const adm = await databases.getDocument(
+        APPWRITE_SERVER_CONFIG.databaseId,
+        APPWRITE_COLLECTIONS.adminUsers,
+        toSafeAppwriteId(user.$id),
+      );
+      if (adm.active === true) {
+        role = adm.role === 'owner' ? 'owner' : 'manager';
+      }
+    } catch {
+      if (emailLower) {
+        try {
+          const byEmail = await databases.listDocuments(
+            APPWRITE_SERVER_CONFIG.databaseId,
+            APPWRITE_COLLECTIONS.adminUsers,
+            [Query.equal('email', emailLower), Query.limit(1)],
+          );
+          const found = byEmail.documents[0] as unknown as { active?: unknown; role?: unknown } | undefined;
+          if (found?.active === true) {
+            role = found.role === 'owner' ? 'owner' : 'manager';
+          }
+        } catch {
+          // not found in admin_users by email
+        }
+      }
+    }
+
+    if (!role && serverServices) {
       try {
-        const adm = await databases.getDocument(
-          APPWRITE_SERVER_CONFIG.databaseId,
-          APPWRITE_COLLECTIONS.adminUsers,
-          toSafeAppwriteId(user.$id),
-        );
-        if (adm.active === true) {
-          role = adm.role === 'owner' ? 'owner' : 'manager';
+        const memberships = await serverServices.teams.listMemberships('admins', [
+          Query.equal('userId', user.$id),
+          Query.limit(1),
+        ]);
+        const mem = memberships.memberships?.[0];
+        if (mem && mem.confirm) {
+          role = Array.isArray(mem.roles) && mem.roles.includes('owner') ? 'owner' : 'manager';
         }
       } catch {
-        // not an active admin_users record
+        // not a member of admins team
       }
     }
 
@@ -1154,6 +1297,7 @@ export async function fetchAppwriteCatalogSnapshot(): Promise<{
   if (!isAppwriteServerConfigured()) {
     throw new Error('Appwrite server config is missing');
   }
+  await resolveActiveDatabaseId();
   const { databases } = createAppwriteServerServices();
   const dbId = APPWRITE_SERVER_CONFIG.databaseId;
 
@@ -1172,6 +1316,226 @@ export async function fetchAppwriteCatalogSnapshot(): Promise<{
   );
 
   return { settings, categories, products };
+}
+
+export async function uploadMediaBufferToAppwriteStorage(
+  buffer: Buffer,
+  options: {
+    mime: string;
+    ext: string;
+    folder: string;
+    productId?: string;
+    filename?: string;
+  },
+): Promise<{ fileId: string; bucketId: string; viewUrl: string; filename: string }> {
+  if (!isAppwriteServerConfigured()) {
+    throw new Error('إعدادات Appwrite Server غير مكتملة لرفع الصور إلى التخزين السحابي');
+  }
+  const { bucketId } = await resolveActiveMediaBucketId();
+  const { storage } = createAppwriteServerServices();
+  const safeFolder = String(options.folder || 'products')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '')
+    .slice(0, 14) || 'media';
+  const tag = String(options.productId || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 12);
+  const hashPart = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 8);
+  const rawFileId = `${safeFolder}-${tag ? `${tag}-` : ''}${Date.now().toString(36)}-${hashPart}`;
+  const fileId = toSafeAppwriteId(rawFileId, safeFolder);
+  const filename = options.filename || `${rawFileId}.${options.ext || 'jpg'}`;
+  const permissions = [
+    Permission.read(Role.any()),
+    Permission.update(Role.team('admins')),
+    Permission.delete(Role.team('admins')),
+  ];
+
+  await storage.createFile({
+    bucketId,
+    fileId,
+    file: InputFile.fromBuffer(buffer, filename),
+    permissions,
+  });
+
+  const viewUrl = `${APPWRITE_SERVER_CONFIG.endpoint}/storage/buckets/${bucketId}/files/${fileId}/view?project=${encodeURIComponent(APPWRITE_SERVER_CONFIG.projectId)}`;
+  return { fileId, bucketId, viewUrl, filename };
+}
+
+async function resolveExistingDocId(
+  collectionId: string,
+  lookups: Array<{ field: string; value: string }>,
+  candidateDocIds: string[],
+): Promise<string | null> {
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+
+  for (const cid of candidateDocIds) {
+    const cleanCid = String(cid || '').trim();
+    if (!cleanCid || cleanCid.length > 36) continue;
+    const hit = await databases.getDocument(dbId, collectionId, cleanCid).catch(() => null);
+    if (hit?.$id) return hit.$id;
+  }
+
+  for (const l of lookups) {
+    const cleanVal = String(l.value || '').trim();
+    if (!cleanVal) continue;
+    const res = await databases
+      .listDocuments(dbId, collectionId, [Query.equal(l.field, cleanVal), Query.limit(1)])
+      .catch(() => null);
+    if (res?.documents?.[0]?.$id) {
+      return res.documents[0].$id;
+    }
+  }
+  return null;
+}
+
+export async function upsertAppwriteProductFromServer(product: Product): Promise<{ docId: string; created: boolean }> {
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const serialized = serializeProductForAppwrite(product);
+  const pid = String(product.id || product.sku || '').trim();
+  const psku = String(product.sku || product.id || '').trim();
+  const caseSafeId = toCaseSafeAppwriteId(pid || psku, 'prod');
+  const legacySafeId = toSafeAppwriteId(pid || psku, 'prod');
+
+  const existingId = await resolveExistingDocId(
+    APPWRITE_COLLECTIONS.products,
+    [
+      { field: 'id', value: pid },
+      { field: 'sku', value: psku },
+    ],
+    [caseSafeId, legacySafeId],
+  );
+
+  if (existingId) {
+    await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.products, existingId, serialized);
+    return { docId: existingId, created: false };
+  }
+  await databases.createDocument(dbId, APPWRITE_COLLECTIONS.products, caseSafeId, serialized);
+  return { docId: caseSafeId, created: true };
+}
+
+export async function upsertAppwriteCategoryFromServer(category: Category): Promise<{ docId: string; created: boolean }> {
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const serialized = serializeCategoryForAppwrite(category);
+  const cid = String(category.id || category.key || '').trim();
+  const ckey = String(category.key || category.id || '').trim();
+  const caseSafeId = toCaseSafeAppwriteId(cid || ckey, 'cat');
+  const legacySafeId = toSafeAppwriteId(cid || ckey, 'cat');
+
+  const existingId = await resolveExistingDocId(
+    APPWRITE_COLLECTIONS.categories,
+    [
+      { field: 'key', value: ckey },
+      { field: 'id', value: cid },
+    ],
+    [caseSafeId, legacySafeId],
+  );
+
+  if (existingId) {
+    await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.categories, existingId, serialized);
+    return { docId: existingId, created: false };
+  }
+  await databases.createDocument(dbId, APPWRITE_COLLECTIONS.categories, caseSafeId, serialized);
+  return { docId: caseSafeId, created: true };
+}
+
+export async function deleteAppwriteCategoryFromServer(idOrKey: string): Promise<boolean> {
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const clean = String(idOrKey || '').trim();
+  if (!clean) return false;
+
+  const existingId = await resolveExistingDocId(
+    APPWRITE_COLLECTIONS.categories,
+    [
+      { field: 'id', value: clean },
+      { field: 'key', value: clean },
+    ],
+    [toCaseSafeAppwriteId(clean, 'cat'), toSafeAppwriteId(clean, 'cat')],
+  );
+  if (!existingId) return false;
+  await databases.deleteDocument(dbId, APPWRITE_COLLECTIONS.categories, existingId);
+  return true;
+}
+
+export async function saveAppwriteSettingsFromServer(settings: Partial<StoreSettings>): Promise<void> {
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const existingDoc = await databases
+    .getDocument(dbId, APPWRITE_COLLECTIONS.settings, 'main')
+    .catch(() => null);
+
+  const existingDeserialized = existingDoc ? deserializeSettingsFromAppwrite(existingDoc) : null;
+  const merged: Partial<StoreSettings> = {
+    ...(existingDeserialized || {}),
+    ...settings,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (
+    existingDoc &&
+    typeof existingDoc.paymentMethodsJson === 'string' &&
+    existingDoc.paymentMethodsJson.trim() &&
+    (!Array.isArray(settings.paymentMethods) || settings.paymentMethods.length === 0)
+  ) {
+    merged.paymentMethods = existingDeserialized?.paymentMethods;
+  }
+
+  const serialized = serializeSettingsForAppwrite(merged);
+  if (existingDoc) {
+    await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.settings, 'main', serialized);
+  } else {
+    await databases.createDocument(dbId, APPWRITE_COLLECTIONS.settings, 'main', serialized);
+  }
+}
+
+export async function updateAppwriteProductsOrderFromServer(
+  orderIds: string[],
+  products: Product[],
+): Promise<number> {
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+
+  const rank = new Map<string, number>();
+  orderIds.forEach((rawId, idx) => {
+    const clean = String(rawId || '').trim();
+    if (clean && !rank.has(clean)) rank.set(clean, idx);
+  });
+
+  const existingDocs = await listAllServerDocuments(databases, dbId, APPWRITE_COLLECTIONS.products);
+  const docByKey = new Map<string, { $id: string; sortOrder?: unknown }>();
+  for (const d of existingDocs) {
+    const pid = String(d.id || '').trim();
+    const psku = String(d.sku || '').trim();
+    const info = { $id: String(d.$id || ''), sortOrder: d.sortOrder };
+    if (pid) docByKey.set(pid, info);
+    if (psku) docByKey.set(psku, info);
+  }
+
+  let updated = 0;
+  for (let i = 0; i < products.length; i += 1) {
+    const prod = products[i];
+    const pid = String(prod.id || '').trim();
+    const psku = String(prod.sku || '').trim();
+    const nextOrder = rank.get(pid) ?? rank.get(psku) ?? rank.size + i;
+    const match = docByKey.get(pid) || docByKey.get(psku);
+    if (!match?.$id) continue;
+    if (Number(match.sortOrder) === nextOrder) continue;
+    await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.products, match.$id, {
+      sortOrder: nextOrder,
+    });
+    updated += 1;
+  }
+  return updated;
 }
 
 export async function bootstrapAppwriteOwnerAccount(params: {

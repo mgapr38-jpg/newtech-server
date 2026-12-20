@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowUpDown, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
+import { ArrowUpDown, ChevronLeft, ChevronRight, Search, Sparkles, X } from 'lucide-react';
 import { useSearchParams } from '../context/RouterContext';
 import { useStore } from '../context/StoreContext';
 import { ProductCard } from '../components/StoreUI';
+import { getOffers2027Products, resolveNewYearOffer } from '../lib/newYearOffer';
 import { buildShopJsonLd, useSeo } from '../utils/seo';
 
 const PAGE_SIZE = 12;
@@ -28,14 +29,20 @@ export default function ShopPage() {
   } = useStore();
 
   const cat = searchParams.get('cat') || 'all';
+  const offersOnly = searchParams.get('offers') === '2027';
   const favOnly = searchParams.get('fav') === '1';
   const q = searchParams.get('q') || '';
   const sort = searchParams.get('sort') || 'featured';
   const [page, setPage] = useState(1);
 
+  const newYearOffer = useMemo(
+    () => resolveNewYearOffer(settings.newYearOffer, settings.heroImage),
+    [settings.newYearOffer, settings.heroImage],
+  );
+
   useEffect(() => {
     setPage(1);
-  }, [cat, favOnly, q, sort]);
+  }, [cat, offersOnly, favOnly, q, sort]);
 
   const setParam = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams.toString());
@@ -43,6 +50,9 @@ export default function ShopPage() {
       next.delete(key);
     } else {
       next.set(key, value);
+    }
+    if (key === 'cat') {
+      next.delete('offers');
     }
     setSearchParams(next, { replace: true });
   };
@@ -57,8 +67,14 @@ export default function ShopPage() {
     return [{ key: rootKey, label: `كل ${catLabel(rootKey)}` }, ...kids.map((k) => ({ key: k.key, label: k.label }))];
   }, [rootKey, childrenOf, catLabel]);
 
+  const offers2027List = useMemo(
+    () => getOffers2027Products(products, newYearOffer.featuredProductIds, categories),
+    [products, newYearOffer.featuredProductIds, categories],
+  );
+  const offers2027Count = offers2027List.length;
+
   const filtered = useMemo(() => {
-    let list = [...products];
+    let list = offersOnly ? [...offers2027List] : [...products];
     if (favOnly) {
       const favSet = new Set(favorites);
       list = list.filter((p) => favSet.has(p.sku) || favSet.has(p.id));
@@ -81,7 +97,7 @@ export default function ShopPage() {
       list.sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
     }
     return list;
-  }, [products, favOnly, favorites, cat, q, sort, scopeKeys, catLabel]);
+  }, [products, offers2027List, favOnly, offersOnly, favorites, cat, q, sort, scopeKeys, catLabel]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -100,14 +116,20 @@ export default function ShopPage() {
 
   const storeName = settings.storeName || 'New Tech';
   const categoryName = cat !== 'all' ? catLabel(cat) : '';
-  const canonicalPath = cat !== 'all' ? `/shop?cat=${encodeURIComponent(cat)}` : '/shop';
+  const canonicalPath = offersOnly
+    ? '/shop?offers=2027'
+    : cat !== 'all'
+      ? `/shop?cat=${encodeURIComponent(cat)}`
+      : '/shop';
   const seoTitle = favOnly
     ? `المفضلة | ${storeName} - نيو تيك`
-    : q.trim()
-      ? `نتائج البحث: ${q.trim()} | ${storeName} - نيو تيك`
-      : categoryName
-        ? `${categoryName} | ${storeName} - نيو تيك`
-        : `كل المنتجات وتجهيزات الصوت | ${storeName} - نيو تيك`;
+    : offersOnly
+      ? `عروض 2027 | ${storeName} - نيو تيك`
+      : q.trim()
+        ? `نتائج البحث: ${q.trim()} | ${storeName} - نيو تيك`
+        : categoryName
+          ? `${categoryName} | ${storeName} - نيو تيك`
+          : `كل المنتجات وتجهيزات الصوت | ${storeName} - نيو تيك`;
 
   const seoDesc = categoryName
     ? `تصفح ${filtered.length} منتج في قسم ${categoryName} من متجر ${storeName} (نيو تيك) بأفضل الأسعار وضمان سنة وشحن لكل المحافظات.`
@@ -129,10 +151,35 @@ export default function ShopPage() {
 
   return (
     <div className="mx-auto w-full max-w-7xl px-4 py-5 md:px-8 md:py-8">
+      {offersOnly && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-primary/20 bg-gradient-to-l from-[#FFF2F3] via-white to-[#FFF7E6] px-5 py-4">
+          <div>
+            <p className="inline-flex items-center gap-1.5 text-[12px] font-extrabold text-primary">
+              <Sparkles size={14} className="text-[#C99A2E]" />
+              <span>{newYearOffer.badgeText}</span>
+            </p>
+            <p className="mt-0.5 text-[12.5px] font-medium text-[#5B5150]">
+              المنتجات المختارة والباقات المخفّضة بمناسبة العام الجديد 2027
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = new URLSearchParams(searchParams.toString());
+              next.delete('offers');
+              setSearchParams(next, { replace: true });
+            }}
+            className="shrink-0 rounded-2xl border border-black/[0.08] bg-white px-4 py-2 text-[12px] font-extrabold text-[#1a1818] transition hover:border-primary/35 hover:text-primary"
+          >
+            عرض كل المنتجات
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div>
           <h1 className="font-display text-2xl font-extrabold text-[#1a1818] md:text-3xl">
-            {favOnly ? 'المفضلة' : cat === 'all' ? 'كل المنتجات' : catLabel(cat)}
+            {favOnly ? 'المفضلة' : offersOnly ? 'عروض 2027' : cat === 'all' ? 'كل المنتجات' : catLabel(cat)}
           </h1>
           <p className="mt-1 text-[12.5px] font-medium text-[#9C8A88] tabular-nums">
             {filtered.length} منتج متاح
@@ -186,16 +233,37 @@ export default function ShopPage() {
             const next = new URLSearchParams(searchParams.toString());
             next.delete('cat');
             next.delete('fav');
+            next.delete('offers');
             setSearchParams(next, { replace: true });
           }}
           className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-[12px] font-bold transition ${
-            cat === 'all' && !favOnly
+            cat === 'all' && !favOnly && !offersOnly
               ? 'bg-primary text-white shadow-[0_10px_22px_-14px_rgba(224,69,80,0.9)]'
               : 'border border-black/[0.08] bg-white text-[#5B5150] hover:border-primary/30 hover:text-primary'
           }`}
         >
           الكل
         </button>
+        {offers2027Count > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              const next = new URLSearchParams(searchParams.toString());
+              next.delete('cat');
+              next.delete('fav');
+              next.set('offers', '2027');
+              setSearchParams(next, { replace: true });
+            }}
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-[12px] font-extrabold transition ${
+              offersOnly
+                ? 'bg-primary text-white shadow-[0_10px_22px_-14px_rgba(224,69,80,0.9)]'
+                : 'border border-[#C99A2E]/45 bg-[#FFF8EB] text-[#8F6812] hover:border-primary/40 hover:text-primary'
+            }`}
+          >
+            <Sparkles size={13} />
+            <span>عروض 2027 ({offers2027Count})</span>
+          </button>
+        )}
         {topCategories.map((c) => {
           const active = rootKey === c.key;
           return (

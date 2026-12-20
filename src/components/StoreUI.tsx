@@ -59,6 +59,7 @@ export function StoreLogo({
       <img
         src={logo}
         alt={alt}
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setImgError(true)}
         className={`${className} ${rounded} shrink-0 object-cover ring-1 ring-black/[0.06]`}
@@ -78,16 +79,21 @@ export function ProductImage({
   alt = '',
   className = '',
   imgClassName = '',
+  onImageError,
 }: {
   src?: string;
   alt?: string;
   className?: string;
   imgClassName?: string;
+  onImageError?: () => void;
 }) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(src ? 'loading' : 'error');
 
   useEffect(() => {
     setStatus(src ? 'loading' : 'error');
+    if (!src) {
+      onImageError?.();
+    }
   }, [src]);
 
   return (
@@ -97,9 +103,13 @@ export function ProductImage({
           src={src}
           alt={alt}
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onLoad={() => setStatus('ready')}
-          onError={() => setStatus('error')}
+          onError={() => {
+            setStatus('error');
+            onImageError?.();
+          }}
           className={`h-full w-full object-cover transition-opacity duration-300 ${
             status === 'ready' ? 'opacity-100' : 'opacity-0'
           } ${imgClassName}`}
@@ -149,6 +159,7 @@ export function CategoryIcon({
         src={iconImage}
         alt={category?.label || ''}
         loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         className={`h-full w-full object-cover ${className}`}
@@ -194,6 +205,7 @@ export function ProductCard({ product }: { product: Product }) {
   const { addToCart, catLabel, money, shareProduct, isFavorite, toggleFavorite } = useStore();
   const sku = (product.sku || product.id || '').trim();
   const fav = isFavorite(sku);
+  const isOutOfStock = Boolean(product.outOfStock);
   const discountPct =
     product.oldPrice && Number(product.oldPrice) > Number(product.price)
       ? Math.round((1 - Number(product.price) / Number(product.oldPrice)) * 100)
@@ -202,20 +214,34 @@ export function ProductCard({ product }: { product: Product }) {
   return (
     <div className="group relative flex flex-col overflow-hidden rounded-3xl border border-black/[0.06] bg-white transition duration-200 hover:-translate-y-0.5 hover:border-primary/20 hover:shadow-[0_24px_50px_-30px_rgba(224,69,80,0.55)]">
       <div className="relative">
-        <Link to={`/product/${encodeURIComponent(product.sku)}`} className="block">
+        <Link to={`/product/${encodeURIComponent(product.sku)}`} className="relative block overflow-hidden">
           <ProductImage
             src={product.image}
             alt={product.name}
             className="aspect-square w-full"
-            imgClassName="transition-transform duration-500 group-hover:scale-[1.04]"
+            imgClassName={
+              isOutOfStock
+                ? 'scale-[1.03] blur-[4px] transition-transform duration-300'
+                : 'transition-transform duration-500 group-hover:scale-[1.04]'
+            }
           />
+          {isOutOfStock && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 p-3">
+              <span
+                dir="ltr"
+                className="rounded-lg border border-white/40 bg-black/65 px-3 py-1.5 text-center font-display text-[12px] font-black tracking-widest text-white shadow-lg md:text-[13px]"
+              >
+                OUT OF STOCK
+              </span>
+            </div>
+          )}
         </Link>
-        {product.badge && (
+        {product.badge && !isOutOfStock && (
           <span className="pointer-events-none absolute right-3 top-3 rounded-full bg-primary px-2.5 py-1 text-[10.5px] font-extrabold text-white shadow-[0_6px_14px_-6px_rgba(224,69,80,0.8)]">
             {product.badge}
           </span>
         )}
-        {discountPct > 0 && (
+        {discountPct > 0 && !isOutOfStock && (
           <span className="pointer-events-none absolute left-3 top-3 rounded-full bg-white/95 px-2.5 py-1 text-[10.5px] font-extrabold text-primary tabular-nums ring-1 ring-primary/15">
             −{discountPct}%
           </span>
@@ -277,20 +303,31 @@ export function ProductCard({ product }: { product: Product }) {
             <p className="font-display text-[15px] font-extrabold text-primary tabular-nums md:text-base">
               {money(product.price)}
             </p>
-            {product.oldPrice && product.oldPrice > product.price ? (
+            {product.oldPrice && Number(product.oldPrice) > Number(product.price) ? (
               <p className="text-[11px] font-medium text-[#C0AEAC] line-through tabular-nums">
                 {money(product.oldPrice)}
               </p>
             ) : null}
           </div>
-          <button
-            type="button"
-            onClick={() => addToCart(product, 1)}
-            aria-label={`أضف ${product.name} إلى السلة`}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-primary text-white transition hover:bg-primary-hover active:scale-95"
-          >
-            <Plus size={18} strokeWidth={2.6} />
-          </button>
+          {isOutOfStock ? (
+            <button
+              type="button"
+              disabled
+              aria-disabled="true"
+              className="inline-flex h-10 shrink-0 cursor-not-allowed items-center justify-center whitespace-nowrap rounded-2xl border border-black/10 bg-[#F2ECEB] px-3 text-[11px] font-extrabold text-[#7A6C6A]"
+            >
+              نفد المخزون
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => addToCart(product, 1)}
+              aria-label={`أضف ${product.name} إلى السلة`}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-primary text-white transition hover:bg-primary-hover active:scale-95"
+            >
+              <Plus size={18} strokeWidth={2.6} />
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -398,6 +435,7 @@ export function ImageLightbox({
           <img
             src={list[active]}
             alt={alt}
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
             className="max-h-full max-w-full rounded-2xl object-contain"
@@ -439,7 +477,7 @@ export function ImageLightbox({
                   i === active ? 'ring-primary' : 'opacity-70 ring-white/20 hover:opacity-100'
                 }`}
               >
-                <img src={src} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                <img src={src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
               </button>
             ))}
           </div>
@@ -549,23 +587,6 @@ export function Header() {
           >
             {mobileSearchOpen ? <X size={18} /> : <Search size={18} />}
           </button>
-
-          <Link
-            to="/admin"
-            aria-label="لوحة التحكم"
-            className="hidden h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl border border-primary/25 px-3 text-[12.5px] font-bold text-primary transition hover:bg-primary/10 md:flex"
-          >
-            <Settings size={16} />
-            <span>لوحة التحكم</span>
-          </Link>
-
-          <Link
-            to="/admin"
-            aria-label="لوحة التحكم"
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-2xl text-primary transition hover:bg-primary/10 sm:h-10 sm:w-10 md:hidden"
-          >
-            <Settings size={18} />
-          </Link>
 
           <div className="hidden sm:block">
             <PWAInstallButton compact />
@@ -791,11 +812,22 @@ export function CategoriesDrawer() {
   if (!categoriesDrawerOpen) return null;
 
   const categoryCounts: Record<string, number> = {};
+  const seenProdIds = new Set<string>();
+  let uniqueProductCount = 0;
   products.forEach((p) => {
-    categoryCounts[p.category] = (categoryCounts[p.category] || 0) + 1;
+    const dedupKey = String(p.id || p.sku || '').trim();
+    if (dedupKey) {
+      if (seenProdIds.has(dedupKey)) return;
+      seenProdIds.add(dedupKey);
+    }
+    uniqueProductCount += 1;
+    const cKey = String(p.category || '').trim();
+    if (cKey) {
+      categoryCounts[cKey] = (categoryCounts[cKey] || 0) + 1;
+    }
   });
   const countForScope = (key: string) =>
-    scopeKeys(key).reduce((sum, k) => sum + (categoryCounts[k] || 0), 0);
+    scopeKeys(key).reduce((sum, k) => sum + (categoryCounts[String(k || '').trim()] || 0), 0);
 
   const closeDrawer = () => setCategoriesDrawerOpen(false);
 
@@ -822,7 +854,7 @@ export function CategoriesDrawer() {
                 {settings.catsTitle || 'تسوّق حسب التصنيف'}
               </h2>
               <p className="text-[11px] font-medium text-[#9C8A88]">
-                {topCategories.length} أقسام · {products.length} منتج
+                {topCategories.length} أقسام · {uniqueProductCount} منتج
               </p>
             </div>
           </div>
@@ -855,7 +887,7 @@ export function CategoriesDrawer() {
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] font-bold text-[#8C7A78] tabular-nums">
-              <span>{products.length}</span>
+              <span>{uniqueProductCount}</span>
               <ArrowLeft size={14} className="text-primary" />
             </span>
           </Link>
@@ -922,16 +954,16 @@ export function CategoriesDrawer() {
                       onClick={closeDrawer}
                       className="rounded-full bg-primary px-3.5 py-1.5 text-[11.5px] font-extrabold text-white"
                     >
-                      كل {cat.label}
+                      كل {cat.label} ({count})
                     </Link>
                     {subCats.map((sub) => (
                       <Link
                         key={sub.key}
                         to={`/shop?cat=${encodeURIComponent(sub.key)}`}
                         onClick={closeDrawer}
-                        className="rounded-full border border-black/[0.09] bg-white px-3.5 py-1.5 text-[11.5px] font-bold text-[#5B5150] transition hover:border-primary/40 hover:text-primary"
+                        className="rounded-full border border-black/[0.09] bg-white px-3.5 py-1.5 text-[11.5px] font-bold text-[#5B5150] transition hover:border-primary/40 hover:text-primary tabular-nums"
                       >
-                        {sub.label}
+                        {sub.label} ({countForScope(sub.key)})
                       </Link>
                     ))}
                   </div>
@@ -1366,6 +1398,8 @@ export function PromoMediaPreview({
       <img
         src={safeSrc}
         alt={alt || 'عرض خاص'}
+        loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
         className="max-h-[360px] w-full object-cover"

@@ -21,7 +21,6 @@ import {
   createAppwriteJWT,
   deleteAppwriteCategory,
   deleteAppwriteOrder,
-  deleteAppwriteProduct,
   fetchAppwriteAdminOverview,
   fetchAppwriteCustomerOrders,
   fetchAppwritePublicCatalog,
@@ -41,6 +40,7 @@ import {
   upsertAppwriteProduct,
 } from '../lib/appwriteStore';
 import { checkCloudStorageAvailability, type CloudStorageStatus } from '../utils/cloudStorage';
+import { writeClientPaymentMethodsCache } from '../lib/paymentMethods';
 import type {
   AdminUserRecord,
   AppwriteBackupMeta,
@@ -48,14 +48,34 @@ import type {
   Category,
   CustomerProfile,
   ManagerRecord,
+  NewYearOfferConfig,
   Order,
   OrderStatus,
   OrderTrackingInfo,
+  PaymentMethod,
   Product,
   PromoOfferSlide,
   StoreBackupMeta,
   StoreSettings,
+  TrashedProduct,
 } from '../types';
+
+import {
+  CACHE_KEYS,
+  broadcastCatalogInvalidation,
+  checkServerCacheVersion,
+  evaluateCatalogFreshness,
+  markLocalCacheStale,
+  notifyServerCacheInvalidation,
+  preservePeakCatalogBackup,
+  readCatalogMeta,
+  readMultiLevelCatalogCache,
+  readPeakCatalogBackup,
+  readSyncCatalogCache,
+  writeMultiLevelCatalogCache,
+  type CacheInvalidationReason,
+  type CatalogCachePayload,
+} from '../lib/catalogCache';
 
 const SESSION_KEYS = {
   cart: 'newtech_session_cart_v1',
@@ -65,8 +85,7 @@ const SESSION_KEYS = {
 };
 
 const FAVORITES_STORAGE_KEY = 'newtech_store_favorites_v1';
-const PUBLIC_CATALOG_CACHE_KEY = 'newtech_public_catalog_cache_v3';
-const LOCAL_CATALOG_PEAK_BACKUP_KEY = 'newtech_local_catalog_backup_v1';
+const PUBLIC_CATALOG_CACHE_KEY = CACHE_KEYS.publicCatalog;
 
 function readLocalStorageJson<T>(key: string, fallback: T): T {
   try {
@@ -95,63 +114,25 @@ interface CloudUser {
   emailVerified: boolean;
 }
 
-interface CachedPublicCatalog {
-  ts: number;
-  settings: StoreSettings | null;
-  categories: Category[];
-  products: Product[];
-}
+type CachedPublicCatalog = Omit<CatalogCachePayload, 'version' | 'updatedAt'>;
 
 function readPublicCatalogCache(): CachedPublicCatalog | null {
-  try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(PUBLIC_CATALOG_CACHE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as CachedPublicCatalog;
-  } catch {
-    return null;
-  }
+  return readSyncCatalogCache();
 }
 
 function readPeakLocalCatalogBackup(): CachedPublicCatalog | null {
-  try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(LOCAL_CATALOG_PEAK_BACKUP_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as CachedPublicCatalog;
-  } catch {
-    return null;
-  }
+  return readPeakCatalogBackup();
 }
 
 function preservePeakLocalCatalog(data: Omit<CachedPublicCatalog, 'ts'>) {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    if (!Array.isArray(data.products) || data.products.length === 0) return;
-    const existing = readPeakLocalCatalogBackup();
-    const existingCount = Array.isArray(existing?.products) ? existing.products.length : 0;
-    if (data.products.length >= existingCount) {
-      localStorage.setItem(
-        LOCAL_CATALOG_PEAK_BACKUP_KEY,
-        JSON.stringify({ ts: Date.now(), ...data }),
-      );
-    }
-  } catch {
-    // Ignore storage quota errors
-  }
+  preservePeakCatalogBackup(data);
 }
 
-function writePublicCatalogCache(data: Omit<CachedPublicCatalog, 'ts'>) {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(
-      PUBLIC_CATALOG_CACHE_KEY,
-      JSON.stringify({ ts: Date.now(), ...data }),
-    );
-    preservePeakLocalCatalog(data);
-  } catch {
-    // Ignore storage quota errors
-  }
+function writePublicCatalogCache(
+  data: Omit<CachedPublicCatalog, 'ts'>,
+  options?: { reason?: CacheInvalidationReason; serverVersion?: number },
+) {
+  void writeMultiLevelCatalogCache(data, options);
 }
 
 function readSessionCache<T>(key: string, fallback: T): T {
@@ -309,7 +290,7 @@ interface StoreContextValue {
   ) => Promise<void>;
   logoutAdmin: () => Promise<void>;
   placeOrder: (order: Order) => Promise<void>;
-  trackOrderById: (orderNo: string) => Promise<OrderTrackingInfo | null>;
+  trackOrderById: (orderNo: string, verificationPhone?: string) => Promise<OrderTrackingInfo | null>;
   updateOrder: (orderId: string, patch: Partial<Order>) => Promise<void>;
   cancelCustomerOrder: (order: Order) => Promise<void>;
   deleteOrder: (order: Order, actor?: 'customer' | 'owner') => Promise<void>;
@@ -318,6 +299,14 @@ interface StoreContextValue {
   upsertProduct: (product: Product) => Promise<void>;
   saveProductsOrder: (orderedProducts: Product[]) => Promise<void>;
   deleteProduct: (id: string) => Promise<void>;
+  trashedProducts: TrashedProduct[];
+  localImagesList: string[];
+  saveNewYearOffer: (offer: NewYearOfferConfig) => Promise<void>;
+  savePaymentMethodsLocal: (methods: PaymentMethod[]) => Promise<void>;
+  restoreProductsFromTrash: (ids: string[] | 'all') => Promise<void>;
+  permanentlyDeleteFromTrash: (id: string) => Promise<void>;
+  toggleProductOutOfStock: (id: string, outOfStock: boolean) => Promise<void>;
+  refreshLocalOverrides: () => Promise<void>;
   upsertCategory: (category: Category) => Promise<void>;
   deleteCategory: (id: string) => Promise<void>;
   addCredentialManager: (
@@ -428,16 +417,18 @@ function sanitizeProductForCloud(product: Product): Product {
   const features = Array.isArray(product.features)
     ? product.features.map((f) => String(f || '').trim()).filter(Boolean).slice(0, 100)
     : [];
+  const price = Math.max(1, Number(product.price) || 1);
+  const rawOld =
+    product.oldPrice !== null && product.oldPrice !== undefined && String(product.oldPrice).trim() !== ''
+      ? Number(product.oldPrice)
+      : NaN;
   return {
     id,
     sku,
     name: String(product.name || '').trim().slice(0, 240),
     category: String(product.category || 'headphones').trim().slice(0, 128) || 'headphones',
-    price: Math.max(1, Number(product.price) || 1),
-    oldPrice:
-      product.oldPrice !== null && product.oldPrice !== undefined && Number(product.oldPrice) >= 0
-        ? Number(product.oldPrice)
-        : null,
+    price,
+    oldPrice: Number.isFinite(rawOld) && rawOld > price ? rawOld : null,
     badge: String(product.badge || '').trim().slice(0, 80),
     rating: clampStarRating(product.rating, 4.5),
     ownerRating: clampStarRating(product.ownerRating, 0),
@@ -451,6 +442,35 @@ function sanitizeProductForCloud(product: Product): Product {
       : {}),
     createdAt: String(product.createdAt || new Date().toISOString()).slice(0, 64),
   };
+}
+
+function deduplicateProducts(list: Product[]): Product[] {
+  if (!Array.isArray(list)) return [];
+  const seenIds = new Set<string>();
+  const seenSkus = new Set<string>();
+  const out: Product[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || item.sku || '').trim();
+    const sku = String(item.sku || item.id || '').trim();
+    if (!id && !sku) continue;
+    if ((id && seenIds.has(id)) || (sku && seenSkus.has(sku))) continue;
+    if (id) seenIds.add(id);
+    if (sku) seenSkus.add(sku);
+    const price = Number(item.price) || 0;
+    const rawOld =
+      item.oldPrice !== null && item.oldPrice !== undefined && String(item.oldPrice).trim() !== ''
+        ? Number(item.oldPrice)
+        : NaN;
+    out.push({
+      ...item,
+      id: id || sku,
+      sku: sku || id,
+      category: String(item.category || '').trim() || 'headphones',
+      oldPrice: Number.isFinite(rawOld) && rawOld > price ? rawOld : null,
+    });
+  }
+  return out;
 }
 
 function sanitizeCategoryForCloud(cat: Category): Category {
@@ -523,6 +543,10 @@ function sanitizeSettingsForCloud(raw: StoreSettings): StoreSettings {
   if (raw.promoPopupCtaLabel !== undefined) out.promoPopupCtaLabel = String(raw.promoPopupCtaLabel || '').slice(0, 80);
   if (raw.promoPopupCtaLink !== undefined) out.promoPopupCtaLink = String(raw.promoPopupCtaLink || '').slice(0, 400);
   if (raw.promoOffers !== undefined) out.promoOffers = sanitizePromoOffersForCloud(raw.promoOffers);
+  if (Array.isArray(raw.paymentMethods)) {
+    // Store full extended payment method cards inside existing Appwrite store_settings.paymentMethodsJson (50KB string attribute).
+    out.paymentMethods = raw.paymentMethods;
+  }
   out.updatedAt = String(raw.updatedAt || new Date().toISOString()).slice(0, 64);
   return out as unknown as StoreSettings;
 }
@@ -531,7 +555,13 @@ function sortProductsNewestFirst(list: Product[]): Product[] {
   return sortProductsForDisplay(list);
 }
 
-export function StoreProvider({ children }: { children: React.ReactNode }) {
+export function StoreProvider({
+  children,
+  mode = 'store',
+}: {
+  children: React.ReactNode;
+  mode?: 'store' | 'admin';
+}) {
   const cachedCatalogInit = useMemo(() => readPublicCatalogCache(), []);
 
   const [settings, setSettings] = useState<StoreSettings>(() =>
@@ -541,7 +571,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     Array.isArray(cachedCatalogInit?.categories) ? cachedCatalogInit.categories : initialCategories,
   );
   const [products, setProducts] = useState<Product[]>(() =>
-    Array.isArray(cachedCatalogInit?.products) ? sortProductsForDisplay(cachedCatalogInit.products) : initialProducts,
+    Array.isArray(cachedCatalogInit?.products)
+      ? sortProductsForDisplay(deduplicateProducts(cachedCatalogInit.products))
+      : initialProducts,
   );
   const [cart, setCart] = useState<CartItem[]>(() => readLocalStorageJson<CartItem[]>(SESSION_KEYS.cart, []));
   const [favorites, setFavorites] = useState<string[]>(() => {
@@ -553,6 +585,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     readLocalStorageJson<Order[]>(SESSION_KEYS.orders, []),
   );
   const [adminOrders, setAdminOrders] = useState<Order[]>([]);
+  const [trashedProducts, setTrashedProducts] = useState<TrashedProduct[]>([]);
+  const [localImagesList, setLocalImagesList] = useState<string[]>([]);
+  const localOverridesRef = useRef<{
+    excludedIds: Set<string>;
+    outOfStockIds: Set<string>;
+    paymentMethods?: PaymentMethod[];
+  }>({
+    excludedIds: new Set<string>(),
+    outOfStockIds: new Set<string>(),
+  });
   const [managers, setManagers] = useState<ManagerRecord[]>([]);
   const [credentialManagers, setCredentialManagers] = useState<AdminUserRecord[]>([]);
   const [backups, setBackups] = useState<StoreBackupMeta[]>([]);
@@ -614,7 +656,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     writeLocalStorageJson(FAVORITES_STORAGE_KEY, favorites);
     writeSessionCache(SESSION_KEYS.favorites, favorites);
   }, [favorites]);
-  useEffect(() => writeLocalStorageJson(SESSION_KEYS.orders, customerOrders), [customerOrders]);
+  useEffect(() => {
+    const sanitizedForStorage = customerOrders.map((o) => ({
+      ...o,
+      paymentProof: '', // Never persist receipt images in browser localStorage
+    }));
+    writeLocalStorageJson(SESSION_KEYS.orders, sanitizedForStorage);
+  }, [customerOrders]);
   useEffect(() => writeLocalStorageJson(SESSION_KEYS.profile, profile), [profile]);
 
   // Lock in peak local catalog snapshot & clear legacy v1/v2 cache copies
@@ -676,12 +724,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [notify, refreshStorageStatus]);
 
-  // Public catalog loader: instant /catalog-fallback.json when local cache is empty + live Appwrite Cloud sync + /api/store/public fallback
+  // Public catalog loader: Multi-level Cache (L1 memory -> L2 IndexedDB -> L3 localStorage) + SWR + Appwrite primary source
   useEffect(() => {
     let cancelled = false;
     let hasAppliedLiveCloud = false;
+    let quotaBackoffUntil = 0;
 
-    const applyStaticFallbackIfEmpty = async (): Promise<boolean> => {
+    const applyEmergencyFallback = async (): Promise<boolean> => {
       try {
         const resp = await fetch('/catalog-fallback.json', { cache: 'no-cache' });
         if (!resp.ok || cancelled || hasAppliedLiveCloud) return false;
@@ -695,7 +744,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const fbCats = Array.isArray(fb.categories)
           ? [...fb.categories].sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
           : [];
-        const fbProds = Array.isArray(fb.products) ? sortProductsNewestFirst(fb.products) : [];
+        const fbProds = Array.isArray(fb.products)
+          ? sortProductsNewestFirst(deduplicateProducts(fb.products))
+          : [];
         if (!fbProds.length && !fbCats.length && !fbSettings) return false;
         if (fbSettings && !hasCloudSettingsRef.current) {
           setSettings((prev) => ({ ...prev, ...fbSettings }));
@@ -709,6 +760,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setCloudSyncState((prev) => ({
           ...prev,
           cloudLoaded: true,
+          fromCache: true,
           hasCloudSettings: prev.hasCloudSettings || Boolean(fbSettings),
         }));
         return fbProds.length > 0;
@@ -725,35 +777,39 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           settings?: Partial<StoreSettings>;
           categories?: Category[];
           products?: Product[];
+          cacheVersion?: number;
         };
         if (cancelled || hasAppliedLiveCloud) return false;
         const srvSettings = data.settings ? { ...initialSettings, ...data.settings } : null;
         const srvCats = Array.isArray(data.categories)
           ? [...data.categories].sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
           : [];
-        const srvProds = Array.isArray(data.products) ? sortProductsNewestFirst(data.products) : [];
+        const srvProds = Array.isArray(data.products)
+          ? sortProductsNewestFirst(deduplicateProducts(data.products))
+          : [];
         if (!srvProds.length && !srvCats.length && !srvSettings) return false;
         if (srvSettings && !hasCloudSettingsRef.current) {
           hasCloudSettingsRef.current = true;
           setSettings(srvSettings);
         }
         if (srvCats.length) {
-          setCategories((prev) => (prev.length > 0 && srvCats.length < prev.length ? prev : srvCats));
+          setCategories(srvCats);
         }
         if (srvProds.length) {
-          setProducts((prev) => (prev.length > 0 && srvProds.length < prev.length ? prev : srvProds));
+          setProducts(srvProds);
         }
-        const keepLargerCached = serverCatalogRef.current.products.length > srvProds.length;
-        if (!keepLargerCached) {
-          writePublicCatalogCache({
-            settings: serverCatalogRef.current.settings || srvSettings,
-            categories: serverCatalogRef.current.categories.length ? serverCatalogRef.current.categories : srvCats,
+        void writeMultiLevelCatalogCache(
+          {
+            settings: srvSettings || serverCatalogRef.current.settings,
+            categories: srvCats.length ? srvCats : serverCatalogRef.current.categories,
             products: srvProds,
-          });
-        }
+          },
+          { serverVersion: data.cacheVersion },
+        );
         setCloudSyncState((prev) => ({
           ...prev,
           cloudLoaded: true,
+          fromCache: true,
           hasCloudSettings: Boolean(serverCatalogRef.current.settings || srvSettings),
           cloudProductsCount: Math.max(prev.cloudProductsCount, srvProds.length),
           cloudCategoriesCount: Math.max(prev.cloudCategoriesCount, srvCats.length),
@@ -765,32 +821,72 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const applyCloudCatalogResult = (res: {
-      settings: Partial<StoreSettings> | null;
-      categories: Category[];
-      products: Product[];
-    }) => {
+    const applyCloudCatalogResult = (
+      res: {
+        settings: Partial<StoreSettings> | null;
+        categories: Category[];
+        products: Product[];
+      },
+      serverVersion?: number,
+    ) => {
       hasAppliedLiveCloud = true;
+      const excluded = localOverridesRef.current.excludedIds;
+      const oos = localOverridesRef.current.outOfStockIds;
+      const filteredProds = deduplicateProducts(res.products)
+        .filter(
+          (p) =>
+            !excluded.has(String(p.id || '').trim()) &&
+            !excluded.has(String(p.sku || '').trim()),
+        )
+        .map((p) => ({
+          ...p,
+          outOfStock:
+            Boolean(p.outOfStock) ||
+            oos.has(String(p.id || '').trim()) ||
+            oos.has(String(p.sku || '').trim()),
+        }));
       const srvSettings = res.settings ? { ...initialSettings, ...res.settings } : null;
       if (srvSettings) {
         hasCloudSettingsRef.current = true;
-        setSettings(srvSettings);
+        setSettings((prev) => {
+          const localPayments = localOverridesRef.current.paymentMethods;
+          const prevHasExtended = Array.isArray(prev.paymentMethods)
+            && prev.paymentMethods.some((m) => Boolean(m.logo || m.paymentUrl || m.checkoutUrl));
+          return {
+            ...srvSettings,
+            // Always preserve local New Year 2027 config & local payment cards (never stored on Appwrite).
+            newYearOffer: prev.newYearOffer || srvSettings.newYearOffer,
+            paymentMethods: localPayments?.length
+              ? localPayments
+              : prevHasExtended
+                ? prev.paymentMethods
+                : srvSettings.paymentMethods,
+          };
+        });
       }
       if (res.categories.length) setCategories(res.categories);
-      if (res.products.length) setProducts(res.products);
+      if (filteredProds.length || res.products.length > 0) setProducts(filteredProds);
       serverCatalogRef.current = {
         settings: srvSettings || serverCatalogRef.current.settings,
         categories: res.categories.length ? res.categories : serverCatalogRef.current.categories,
-        products: res.products.length ? res.products : serverCatalogRef.current.products,
+        products: filteredProds.length ? filteredProds : serverCatalogRef.current.products,
       };
-      writePublicCatalogCache({
-        settings: serverCatalogRef.current.settings,
-        categories: serverCatalogRef.current.categories,
-        products: serverCatalogRef.current.products,
-      });
+      void writeMultiLevelCatalogCache(
+        {
+          settings: serverCatalogRef.current.settings,
+          categories: serverCatalogRef.current.categories,
+          products: serverCatalogRef.current.products,
+        },
+        {
+          serverVersion,
+          updatedAt: srvSettings?.updatedAt || new Date().toISOString(),
+        },
+      );
       setCloudSyncState((prev) => ({
         ...prev,
         cloudLoaded: true,
+        fromCache: false,
+        syncing: false,
         hasCloudSettings: Boolean(srvSettings || serverCatalogRef.current.settings),
         cloudProductsCount: res.products.length || serverCatalogRef.current.products.length,
         cloudCategoriesCount: res.categories.length || serverCatalogRef.current.categories.length,
@@ -798,80 +894,226 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }));
     };
 
-    // Load /catalog-fallback.json immediately if local cache has no products so slow/unreachable Appwrite never leaves an empty storefront
-    const initialFallbackPromise = !cachedCatalogInit?.products?.length
-      ? applyStaticFallbackIfEmpty()
-      : null;
-
-    let quotaBackoffUntil = 0;
-
-    fetchAppwritePublicCatalog()
-      .then(async (res) => {
+    const fetchLiveFromAppwrite = async (serverVersion?: number) => {
+      if (Date.now() < quotaBackoffUntil || cancelled) return;
+      if (!cancelled) {
+        setCloudSyncState((prev) => ({ ...prev, syncing: true }));
+      }
+      try {
+        const res = await fetchAppwritePublicCatalog();
         if (cancelled) return;
         quotaBackoffUntil = 0;
         if (res.products.length > 0 || res.categories.length > 0) {
-          applyCloudCatalogResult(res);
-          setCloudSyncState((prev) => ({ ...prev, quotaExceeded: false }));
+          applyCloudCatalogResult(res, serverVersion);
+          setCloudSyncState((prev) => ({ ...prev, quotaExceeded: false, syncing: false }));
           return;
         }
-        const fallbackOk = initialFallbackPromise ? await initialFallbackPromise : await applyStaticFallbackIfEmpty();
-        const recovered = await applyServerPublicFallback();
-        if (!fallbackOk && !recovered && !cancelled) {
-          await applyStaticFallbackIfEmpty();
+        // Appwrite returned empty — try server copy, then emergency offline fallback
+        const serverOk = await applyServerPublicFallback();
+        if (!serverOk && !cancelled) {
+          await applyEmergencyFallback();
         }
         if (!cancelled) {
-          setCloudSyncState((prev) => ({ ...prev, cloudLoaded: true }));
+          setCloudSyncState((prev) => ({ ...prev, cloudLoaded: true, syncing: false }));
         }
-      })
-      .catch(async (err) => {
+      } catch (err) {
         const quotaHit = isAppwriteBandwidthOrQuotaError(err);
         if (quotaHit) {
           quotaBackoffUntil = Date.now() + 15 * 60 * 1000;
         }
-        const fallbackOk = initialFallbackPromise ? await initialFallbackPromise : await applyStaticFallbackIfEmpty();
-        const serverOk = await applyServerPublicFallback();
-        if (!fallbackOk && !serverOk) {
-          await applyStaticFallbackIfEmpty();
+        // Keep existing L1/L2/L3 cached copy intact when Appwrite errors or exceeds quota;
+        // only consult emergency fallbacks if we still have zero products displayed.
+        if (serverCatalogRef.current.products.length === 0) {
+          const serverOk = await applyServerPublicFallback();
+          if (!serverOk) {
+            await applyEmergencyFallback();
+          }
         }
         if (!cancelled) {
           setCloudSyncState((prev) => ({
             ...prev,
             cloudLoaded: true,
+            fromCache: true,
+            syncing: false,
             quotaExceeded: quotaHit || prev.quotaExceeded,
           }));
         }
-      });
+      }
+    };
 
-    const reloadFromAppwrite = () => {
-      if (Date.now() < quotaBackoffUntil) return;
-      void fetchAppwritePublicCatalog()
-        .then((res) => {
-          if (cancelled) return;
-          quotaBackoffUntil = 0;
-          applyCloudCatalogResult(res);
-          setCloudSyncState((prev) => ({ ...prev, quotaExceeded: false }));
-        })
-        .catch((err) => {
-          if (isAppwriteBandwidthOrQuotaError(err)) {
-            quotaBackoffUntil = Date.now() + 15 * 60 * 1000;
-            if (!cancelled) {
-              setCloudSyncState((prev) => ({ ...prev, quotaExceeded: true }));
-            }
+    const applyStaticPublicCatalog = async (knownServerVersion?: number): Promise<boolean> => {
+      try {
+        const versionParam = knownServerVersion ? `?v=${knownServerVersion}` : '';
+        const resp = await fetch(`/catalog-fallback.json${versionParam}`, { cache: 'no-store' });
+        if (!resp.ok || cancelled) return false;
+        const fb = (await resp.json()) as {
+          settings?: Partial<StoreSettings>;
+          categories?: Category[];
+          products?: Product[];
+          exportedAt?: string;
+        };
+        if (cancelled) return false;
+        const fbSettings = fb.settings ? { ...initialSettings, ...fb.settings } : null;
+        const fbCats = Array.isArray(fb.categories)
+          ? [...fb.categories].sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
+          : [];
+        const fbProds = Array.isArray(fb.products)
+          ? sortProductsNewestFirst(deduplicateProducts(fb.products))
+          : [];
+        if (!fbProds.length && !fbCats.length && !fbSettings) return false;
+        if (fbSettings) {
+          hasCloudSettingsRef.current = true;
+          setSettings(fbSettings);
+        }
+        if (fbCats.length) setCategories(fbCats);
+        if (fbProds.length) setProducts(fbProds);
+        serverCatalogRef.current = {
+          settings: fbSettings || serverCatalogRef.current.settings,
+          categories: fbCats.length ? fbCats : serverCatalogRef.current.categories,
+          products: fbProds.length ? fbProds : serverCatalogRef.current.products,
+        };
+        const syncedAt = fb.exportedAt || new Date().toISOString();
+        void writeMultiLevelCatalogCache(
+          {
+            settings: serverCatalogRef.current.settings,
+            categories: serverCatalogRef.current.categories,
+            products: serverCatalogRef.current.products,
+          },
+          {
+            serverVersion: knownServerVersion,
+            updatedAt: syncedAt,
+            reason: 'manual',
+          },
+        );
+        setCloudSyncState((prev) => ({
+          ...prev,
+          cloudLoaded: true,
+          fromCache: false,
+          syncing: false,
+          quotaExceeded: false,
+          hasCloudSettings: Boolean(fbSettings || serverCatalogRef.current.settings),
+          cloudProductsCount: fbProds.length,
+          cloudCategoriesCount: fbCats.length,
+          lastSyncedAt: syncedAt,
+        }));
+        return fbProds.length > 0;
+      } catch {
+        return false;
+      }
+    };
+
+    const bootstrapCatalog = async () => {
+      // Static-first storefront: serve bundled /catalog-fallback.json + local /store-images/*
+      // so public visits consume ZERO Appwrite Database Reads or Storage Bandwidth.
+      if (mode !== 'admin') {
+        const cached = await readMultiLevelCatalogCache();
+        if (cancelled) return;
+        if (cached && (cached.products.length > 0 || cached.categories.length > 0)) {
+          if (cached.settings && !hasCloudSettingsRef.current) {
+            setSettings((prev) => ({ ...prev, ...cached.settings }));
           }
-        });
+          if (cached.categories.length) {
+            setCategories((prev) => (prev.length >= cached.categories.length ? prev : cached.categories));
+          }
+          if (cached.products.length) {
+            const sorted = sortProductsNewestFirst(deduplicateProducts(cached.products));
+            setProducts((prev) => (prev.length >= sorted.length ? prev : sorted));
+          }
+          setCloudSyncState((prev) => ({
+            ...prev,
+            cloudLoaded: true,
+            fromCache: true,
+            hasCloudSettings: prev.hasCloudSettings || Boolean(cached.settings),
+            cloudProductsCount: Math.max(prev.cloudProductsCount, cached.products.length),
+            cloudCategoriesCount: Math.max(prev.cloudCategoriesCount, cached.categories.length),
+          }));
+        }
+        const remoteVer = await checkServerCacheVersion(true);
+        if (cancelled) return;
+        const ok = await applyStaticPublicCatalog(remoteVer?.version);
+        if (!ok && !cancelled && serverCatalogRef.current.products.length === 0) {
+          await applyServerPublicFallback();
+        }
+        return;
+      }
+
+      // Admin dashboard: hydrate from cache immediately, then always sync live with Appwrite.
+      const cached = await readMultiLevelCatalogCache();
+      if (cancelled) return;
+
+      if (cached && (cached.products.length > 0 || cached.categories.length > 0)) {
+        if (cached.settings && !hasCloudSettingsRef.current) {
+          setSettings((prev) => ({ ...prev, ...cached.settings }));
+        }
+        if (cached.categories.length) {
+          setCategories((prev) => (prev.length >= cached.categories.length ? prev : cached.categories));
+        }
+        if (cached.products.length) {
+          const sorted = sortProductsNewestFirst(deduplicateProducts(cached.products));
+          setProducts((prev) => (prev.length >= sorted.length ? prev : sorted));
+        }
+        serverCatalogRef.current = {
+          settings: cached.settings || serverCatalogRef.current.settings,
+          categories: cached.categories.length ? cached.categories : serverCatalogRef.current.categories,
+          products: cached.products.length ? cached.products : serverCatalogRef.current.products,
+        };
+        setCloudSyncState((prev) => ({
+          ...prev,
+          cloudLoaded: true,
+          fromCache: true,
+          hasCloudSettings: prev.hasCloudSettings || Boolean(cached.settings),
+          cloudProductsCount: Math.max(prev.cloudProductsCount, cached.products.length),
+          cloudCategoriesCount: Math.max(prev.cloudCategoriesCount, cached.categories.length),
+        }));
+      }
+
+      const remoteVer = await checkServerCacheVersion(true);
+      if (cancelled) return;
+      await fetchLiveFromAppwrite(remoteVer?.version);
+    };
+
+    void bootstrapCatalog();
+
+    if (mode !== 'admin') {
+      const refreshStaticFromServer = async (_reason?: CacheInvalidationReason, version?: number) => {
+        if (cancelled) return;
+        const resolvedVer = version ?? (await checkServerCacheVersion(true))?.version;
+        const ok = await applyStaticPublicCatalog(resolvedVer);
+        if (!ok && !cancelled) {
+          await applyServerPublicFallback();
+        }
+      };
+      const unsubStaticSync = subscribeAppwriteCatalog({
+        onSettingsChanged: () => void refreshStaticFromServer('settings-updated'),
+        onCategoriesChanged: () => void refreshStaticFromServer('category-updated'),
+        onProductsChanged: () => void refreshStaticFromServer('product-updated'),
+        onCacheInvalidated: (reason, version) => void refreshStaticFromServer(reason, version),
+      });
+      return () => {
+        cancelled = true;
+        unsubStaticSync();
+      };
+    }
+
+    const reloadFromAppwrite = (reason?: CacheInvalidationReason, version?: number) => {
+      if (reason) {
+        markLocalCacheStale(reason);
+      }
+      void fetchLiveFromAppwrite(version);
     };
 
     const unsubRealtime = subscribeAppwriteCatalog({
-      onSettingsChanged: reloadFromAppwrite,
-      onCategoriesChanged: reloadFromAppwrite,
-      onProductsChanged: reloadFromAppwrite,
+      onSettingsChanged: () => reloadFromAppwrite('settings-updated'),
+      onCategoriesChanged: () => reloadFromAppwrite('category-updated'),
+      onProductsChanged: () => reloadFromAppwrite('product-updated'),
+      onCacheInvalidated: (reason, version) => reloadFromAppwrite(reason || 'manual', version),
     });
 
     return () => {
       cancelled = true;
       unsubRealtime();
     };
-  }, []);
+  }, [mode]);
 
   // Appwrite Auth session resolver
   useEffect(() => {
@@ -922,8 +1164,98 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const applyLocalOverridesSnapshot = useCallback(
+    (payload: {
+      trashedProducts?: TrashedProduct[];
+      permanentlyExcludedIds?: string[];
+      outOfStockIds?: string[];
+      newYearOffer?: NewYearOfferConfig | null;
+      paymentMethods?: PaymentMethod[] | null;
+      localImages?: string[];
+    }) => {
+      const nextTrash = Array.isArray(payload.trashedProducts) ? payload.trashedProducts : [];
+      const permExcluded = Array.isArray(payload.permanentlyExcludedIds)
+        ? payload.permanentlyExcludedIds.map((v) => String(v || '').trim()).filter(Boolean)
+        : [];
+      const oosIds = Array.isArray(payload.outOfStockIds)
+        ? payload.outOfStockIds.map((v) => String(v || '').trim()).filter(Boolean)
+        : [];
+      const excludedSet = new Set<string>([
+        ...permExcluded,
+        ...nextTrash.flatMap((t) => [
+          String(t.product?.id || '').trim(),
+          String(t.product?.sku || '').trim(),
+        ]),
+      ]);
+      const oosSet = new Set<string>(oosIds);
+      const nextLocalPayments = Array.isArray(payload.paymentMethods) && payload.paymentMethods.length > 0
+        ? payload.paymentMethods
+        : localOverridesRef.current.paymentMethods;
+      localOverridesRef.current = {
+        excludedIds: excludedSet,
+        outOfStockIds: oosSet,
+        paymentMethods: nextLocalPayments,
+      };
+      setTrashedProducts(nextTrash);
+      if (Array.isArray(payload.localImages)) {
+        setLocalImagesList(payload.localImages);
+      }
+      if ((payload.newYearOffer && typeof payload.newYearOffer === 'object') || (Array.isArray(payload.paymentMethods) && payload.paymentMethods.length > 0)) {
+        setSettings((prev) => ({
+          ...prev,
+          ...(payload.newYearOffer && typeof payload.newYearOffer === 'object'
+            ? { newYearOffer: payload.newYearOffer || undefined }
+            : {}),
+          ...(Array.isArray(payload.paymentMethods) && payload.paymentMethods.length > 0
+            ? { paymentMethods: payload.paymentMethods }
+            : {}),
+        }));
+      }
+      setProducts((prev) =>
+        deduplicateProducts(prev)
+          .filter(
+            (p) =>
+              !excludedSet.has(String(p.id || '').trim()) &&
+              !excludedSet.has(String(p.sku || '').trim()),
+          )
+          .map((p) => ({
+            ...p,
+            outOfStock:
+              oosSet.has(String(p.id || '').trim()) ||
+              oosSet.has(String(p.sku || '').trim()),
+          })),
+      );
+    },
+    [],
+  );
+
+  const refreshLocalOverrides = useCallback(async () => {
+    if (mode !== 'admin' || !isCloudAdmin) return;
+    try {
+      const authHeader = await getAdminAuthHeader();
+      if (!authHeader) return;
+      const res = await fetch('/api/admin/local-overrides', {
+        headers: { Authorization: authHeader },
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        trashedProducts?: TrashedProduct[];
+        permanentlyExcludedIds?: string[];
+        outOfStockIds?: string[];
+        newYearOffer?: NewYearOfferConfig | null;
+        paymentMethods?: PaymentMethod[] | null;
+        localImages?: string[];
+      };
+      applyLocalOverridesSnapshot(json);
+    } catch {
+      // ignore if offline
+    }
+  }, [mode, isCloudAdmin, getAdminAuthHeader, applyLocalOverridesSnapshot]);
+
   const refreshAdminLists = useCallback(async () => {
     if (!isCloudAdmin) return;
+    void refreshLocalOverrides();
     try {
       const overview = await fetchAppwriteAdminOverview();
       setAdminOrders(overview.orders);
@@ -962,7 +1294,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // ignore if static hosting
       }
     }
-  }, [isCloudAdmin, adminSession?.role, getAdminAuthHeader]);
+  }, [isCloudAdmin, adminSession?.role, getAdminAuthHeader, refreshLocalOverrides]);
 
   useEffect(() => {
     if (!authReady || !isCloudAdmin || !adminSession) {
@@ -970,6 +1302,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setManagers([]);
       setCredentialManagers([]);
       setBackups([]);
+      setTrashedProducts([]);
+      setLocalImagesList([]);
       return;
     }
 
@@ -1033,6 +1367,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const addToCart = useCallback(
     (product: Product, qty = 1) => {
+      const latestMatch = products.find(
+        (p) => p.sku === product.sku || p.id === product.id,
+      );
+      if (product.outOfStock || latestMatch?.outOfStock) {
+        notify('نفد مخزون هذا المنتج حاليًا ولا يمكن إضافته إلى السلة');
+        return;
+      }
       const safeQty = Math.max(1, Math.min(99, qty));
       setCart((prev) => {
         const idx = prev.findIndex((item) => item.sku === product.sku);
@@ -1054,7 +1395,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
       notify(`تمت إضافة "${product.name}" إلى السلة`);
     },
-    [notify],
+    [notify, products],
   );
 
   const updateCartQty = useCallback((sku: string, qty: number) => {
@@ -1243,16 +1584,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (nextCats.length) setCategories(nextCats);
       if (nextProds.length) setProducts(sortProductsNewestFirst(nextProds));
 
-      writePublicCatalogCache({
-        settings: parsed?.settings ? sanitizeSettingsForCloud(parsed.settings) : serverCatalogRef.current.settings,
-        categories: nextCats.length ? nextCats : categories,
-        products: nextProds.length ? nextProds : products,
-      });
+      const nextSettingsSnapshot = parsed?.settings
+        ? sanitizeSettingsForCloud(parsed.settings)
+        : serverCatalogRef.current.settings;
+      const nextCatsSnapshot = nextCats.length ? nextCats : categories;
+      const nextProdsSnapshot = nextProds.length ? nextProds : products;
+      const authHeader = await getAdminAuthHeader();
+      const serverVer = await notifyServerCacheInvalidation('backup-restored', authHeader);
+      const written = await writeMultiLevelCatalogCache(
+        {
+          settings: nextSettingsSnapshot,
+          categories: nextCatsSnapshot,
+          products: nextProdsSnapshot,
+        },
+        { reason: 'backup-restored', serverVersion: serverVer?.version },
+      );
+      broadcastCatalogInvalidation('backup-restored', written.version, 'products');
 
       notify(`تمت استعادة ${nextProds.length} منتج و${nextCats.length} قسم إلى Appwrite Cloud بنجاح`);
       return { productsRestored: nextProds.length, categoriesRestored: nextCats.length };
     },
-    [isCloudAdmin, categories, products, notify],
+    [isCloudAdmin, categories, products, notify, getAdminAuthHeader],
   );
 
   const restoreCloudBackup = useCallback(
@@ -1276,11 +1628,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (srvSettings) setSettings((prev) => ({ ...prev, ...srvSettings }));
       if (catalog.categories.length) setCategories(catalog.categories);
       if (catalog.products.length) setProducts(catalog.products);
-      writePublicCatalogCache({
-        settings: srvSettings,
-        categories: catalog.categories,
-        products: catalog.products,
-      });
+      const serverVer = await notifyServerCacheInvalidation('backup-restored', authHeader);
+      const written = await writeMultiLevelCatalogCache(
+        {
+          settings: srvSettings,
+          categories: catalog.categories,
+          products: catalog.products,
+        },
+        { reason: 'backup-restored', serverVersion: serverVer?.version },
+      );
+      broadcastCatalogInvalidation('backup-restored', written.version, 'products');
       notify(
         `تمت استعادة ${json.productsRestored || catalog.products.length} منتج و${json.categoriesRestored || catalog.categories.length} قسم من Appwrite بنجاح`,
       );
@@ -1478,54 +1835,93 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setCloudUser(null);
     setIsCloudAdmin(false);
     setAdminSession(null);
+    setAdminOrders([]);
+    setManagers([]);
+    setCredentialManagers([]);
   }, []);
 
   const placeOrder = useCallback(
     async (order: Order) => {
+      const verifiedUid = cloudUser?.emailVerified ? cloudUser.uid : '';
       const orderWithStatus: Order = {
         ...order,
-        status: order.status || 'pending',
+        customerUid: verifiedUid,
+        paymentVerified: false,
+        status: 'pending',
       };
       await placeAppwriteOrder(orderWithStatus);
       setCustomerOrders((prev) => [orderWithStatus, ...prev]);
     },
-    [],
+    [cloudUser?.emailVerified, cloudUser?.uid],
   );
 
   const trackOrderById = useCallback(
-    async (rawOrderNo: string): Promise<OrderTrackingInfo | null> => {
+    async (rawOrderNo: string, verificationPhone?: string): Promise<OrderTrackingInfo | null> => {
       const orderNo = rawOrderNo.trim().toUpperCase();
       if (!orderNo) return null;
 
-      const awTrack = await trackAppwriteOrder(orderNo);
-      if (awTrack) return awTrack;
-
+      const cleanPhone = String(verificationPhone || '').replace(/\D/g, '');
       const localMatch = customerOrders.find((o) => o.orderNo.toUpperCase() === orderNo);
+      const headerPhone = cleanPhone || String(localMatch?.customer?.phone || '').replace(/\D/g, '');
+
+      try {
+        const headers: Record<string, string> = {};
+        if (cloudUser?.emailVerified || isCloudAdmin) {
+          const authHeader = await getAdminAuthHeader();
+          if (authHeader) headers.Authorization = authHeader;
+        }
+        if (headerPhone) {
+          headers['x-order-phone'] = headerPhone;
+        }
+        const res = await fetch(`/api/orders/track/${encodeURIComponent(orderNo)}`, {
+          method: 'GET',
+          headers,
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { tracking?: OrderTrackingInfo };
+          if (data?.tracking) return data.tracking;
+        }
+        if (res.status === 404 || res.status === 401 || res.status === 403 || res.status === 400) {
+          return null;
+        }
+      } catch {
+        // Offline fallback: only allow viewing an order that already belongs to this device's own list.
+      }
+
       if (localMatch) {
-        return {
-          orderNo: localMatch.orderNo,
-          status: localMatch.status,
-          itemsCount: localMatch.itemsCount,
-          subtotal: localMatch.subtotal,
-          delivery: localMatch.delivery,
-          total: localMatch.total,
-          deliveryLabel: localMatch.deliveryLabel,
-          deliveryDays: localMatch.deliveryDays,
-          paymentLabel: localMatch.paymentLabel,
-          paymentVerified: localMatch.paymentVerified,
-          itemsSummary: localMatch.items.map((it) => ({
-            name: it.name,
-            qty: it.qty,
-            price: it.price,
-          })),
-          placedAt: localMatch.placedAt,
-          updatedAt: localMatch.updatedAt || localMatch.placedAt,
-        };
+        const localPhone = String(localMatch.customer?.phone || '').replace(/\D/g, '');
+        const ownsLocally =
+          (cloudUser?.emailVerified && localMatch.customerUid === cloudUser.uid) ||
+          !cleanPhone ||
+          (localPhone.length >= 7 &&
+            cleanPhone.length >= 7 &&
+            (localPhone === cleanPhone || localPhone.slice(-9) === cleanPhone.slice(-9)));
+        if (ownsLocally) {
+          return {
+            orderNo: localMatch.orderNo,
+            status: localMatch.status,
+            itemsCount: localMatch.itemsCount,
+            subtotal: localMatch.subtotal,
+            delivery: localMatch.delivery,
+            total: localMatch.total,
+            deliveryLabel: localMatch.deliveryLabel,
+            deliveryDays: localMatch.deliveryDays,
+            paymentLabel: localMatch.paymentLabel,
+            paymentVerified: localMatch.paymentVerified,
+            itemsSummary: localMatch.items.map((it) => ({
+              name: it.name,
+              qty: it.qty,
+              price: it.price,
+            })),
+            placedAt: localMatch.placedAt,
+            updatedAt: localMatch.updatedAt || localMatch.placedAt,
+          };
+        }
       }
 
       return null;
     },
-    [customerOrders],
+    [customerOrders, cloudUser?.emailVerified, cloudUser?.uid, isCloudAdmin, getAdminAuthHeader],
   );
 
   const updateOrder = useCallback(
@@ -1602,22 +1998,122 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isCloudAdmin, notify, cloudUser?.uid, cloudUser?.emailVerified],
   );
 
+  const invalidateRemoteAndLocalCache = useCallback(
+    async (
+      reason: CacheInvalidationReason,
+      topic: 'settings' | 'categories' | 'products',
+      nextSnapshot: { settings: StoreSettings | null; categories: Category[]; products: Product[] },
+      knownServerVersion?: number,
+    ) => {
+      serverCatalogRef.current = {
+        settings: nextSnapshot.settings || serverCatalogRef.current.settings,
+        categories: nextSnapshot.categories,
+        products: nextSnapshot.products,
+      };
+      let resolvedServerVer = knownServerVersion;
+      if (!resolvedServerVer) {
+        const authHeader = await getAdminAuthHeader();
+        const serverVer = await notifyServerCacheInvalidation(reason, authHeader);
+        resolvedServerVer = serverVer?.version;
+      }
+      const written = await writeMultiLevelCatalogCache(nextSnapshot, {
+        reason,
+        serverVersion: resolvedServerVer,
+      });
+      broadcastCatalogInvalidation(reason, resolvedServerVer ?? written.version, topic);
+    },
+    [getAdminAuthHeader],
+  );
+
+  const publishCatalogChange = useCallback(
+    async (payload: Record<string, unknown>) => {
+      try {
+        const authHeader = await getAdminAuthHeader();
+        if (!authHeader) {
+          throw new Error('انتهت جلسة الإدارة — أعد تسجيل الدخول لنشر التحديثات إلى المتجر');
+        }
+        const resp = await fetch('/api/admin/publish-catalog', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: authHeader,
+          },
+          body: JSON.stringify(payload),
+        });
+        const json = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          error?: string;
+          cacheVersion?: number;
+          trashedProducts?: TrashedProduct[];
+          permanentlyExcludedIds?: string[];
+          outOfStockIds?: string[];
+          newYearOffer?: NewYearOfferConfig | null;
+          paymentMethods?: PaymentMethod[] | null;
+        } | null;
+        if (!resp.ok || !json?.ok) {
+          const err = new Error(json?.error || `تعذّر نشر التحديث إلى نسخة المتجر العامة (${resp.status})`) as Error & {
+            status?: number;
+          };
+          err.status = resp.status;
+          throw err;
+        }
+        applyLocalOverridesSnapshot(json);
+        return json;
+      } catch (err) {
+        if (err instanceof Error) throw err;
+        throw new Error('تعذّر الاتصال بالخادم لنشر الكتالوج');
+      }
+    },
+    [getAdminAuthHeader, applyLocalOverridesSnapshot],
+  );
+
   const saveSettings = useCallback(
     async (patch: Partial<StoreSettings>) => {
       if (!isCloudAdmin) {
         throw new Error('يجب تسجيل الدخول كمسؤول سحابي لحفظ الإعدادات');
       }
-      const merged = sanitizeSettingsForCloud({
+      const cloudSafe = sanitizeSettingsForCloud({
         ...settings,
         ...patch,
         updatedAt: new Date().toISOString(),
       });
-      await saveAppwriteSettings(merged);
-      setSettings(merged);
-      writePublicCatalogCache({ settings: merged, categories, products });
+      const localPaymentFallback = localOverridesRef.current.paymentMethods;
+      const mergedLocal: StoreSettings = {
+        ...cloudSafe,
+        newYearOffer: patch.newYearOffer ?? settings.newYearOffer,
+        paymentMethods:
+          patch.paymentMethods &&
+          patch.paymentMethods.some((m) => Boolean(m.logo || m.paymentUrl || m.checkoutUrl))
+            ? patch.paymentMethods
+            : localPaymentFallback?.length
+              ? localPaymentFallback
+              : settings.paymentMethods,
+      };
+      let pubRes: Awaited<ReturnType<typeof publishCatalogChange>> | null = null;
+      try {
+        pubRes = await publishCatalogChange({ action: 'update-settings', settings: cloudSafe });
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status === 404) {
+          await saveAppwriteSettings(cloudSafe, { broadcast: false });
+        } else {
+          throw err;
+        }
+      }
+      setSettings(mergedLocal);
+      await invalidateRemoteAndLocalCache(
+        'settings-updated',
+        'settings',
+        {
+          settings: mergedLocal,
+          categories,
+          products,
+        },
+        pubRes?.cacheVersion,
+      );
       void createCloudBackup('auto').catch(() => {});
     },
-    [settings, categories, products, isCloudAdmin],
+    [settings, categories, products, isCloudAdmin, publishCatalogChange, invalidateRemoteAndLocalCache, createCloudBackup],
   );
 
   const uploadPromoMedia = useCallback(
@@ -1637,23 +2133,38 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         throw new Error('يجب تسجيل الدخول كمسؤول سحابي لحفظ المنتج');
       }
       const clean = sanitizeProductForCloud(product);
+      const localClean: Product = { ...clean, outOfStock: Boolean(product.outOfStock) };
+      const isExisting = products.some((p) => p.id === clean.id || p.sku === clean.sku);
       const applyLocalState = (prev: Product[]) => {
         const exists = prev.some((p) => p.id === clean.id || p.sku === clean.sku);
         if (exists) {
-          return prev.map((p) => (p.id === clean.id || p.sku === clean.sku ? clean : p));
+          return prev.map((p) => (p.id === clean.id || p.sku === clean.sku ? localClean : p));
         }
-        return [clean, ...prev];
+        return [localClean, ...prev];
       };
 
-      await upsertAppwriteProduct(clean);
-      setProducts((prev) => {
-        const next = sortProductsForDisplay(applyLocalState(prev));
-        writePublicCatalogCache({ settings, categories, products: next });
-        return next;
-      });
+      let pubRes: Awaited<ReturnType<typeof publishCatalogChange>> | null = null;
+      try {
+        pubRes = await publishCatalogChange({ action: 'upsert-product', product: localClean });
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status === 404) {
+          await upsertAppwriteProduct(clean, !isExisting, { broadcast: false });
+        } else {
+          throw err;
+        }
+      }
+      const nextProducts = sortProductsForDisplay(deduplicateProducts(applyLocalState(products)));
+      setProducts(nextProducts);
+      await invalidateRemoteAndLocalCache(
+        isExisting ? 'product-updated' : 'product-added',
+        'products',
+        { settings, categories, products: nextProducts },
+        pubRes?.cacheVersion,
+      );
       void createCloudBackup('auto').catch(() => {});
     },
-    [settings, categories, isCloudAdmin],
+    [settings, categories, products, isCloudAdmin, publishCatalogChange, invalidateRemoteAndLocalCache, createCloudBackup],
   );
 
   const saveProductsOrder = useCallback(
@@ -1681,12 +2192,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         combined.push(p);
       }
 
-      const normalized = combined.map((p, idx) => ({
-        ...p,
-        sortOrder: idx,
-      }));
+      const normalized = deduplicateProducts(
+        combined.map((p, idx) => ({
+          ...p,
+          sortOrder: idx,
+        })),
+      );
 
-      await updateAppwriteProductsOrder(normalized, prevOrderMap);
+      let pubRes: Awaited<ReturnType<typeof publishCatalogChange>> | null = null;
+      try {
+        pubRes = await publishCatalogChange({
+          action: 'reorder-products',
+          orderIds: normalized.map((p) => p.id || p.sku),
+        });
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status === 404) {
+          await updateAppwriteProductsOrder(normalized, prevOrderMap, { broadcast: false });
+        } else {
+          throw err;
+        }
+      }
 
       try {
         if (typeof localStorage !== 'undefined') {
@@ -1696,32 +2222,277 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // ignore
       }
 
-      serverCatalogRef.current = {
-        ...serverCatalogRef.current,
-        products: normalized,
-      };
       setProducts(normalized);
-      writePublicCatalogCache({ settings, categories, products: normalized });
+      await invalidateRemoteAndLocalCache(
+        'products-reordered',
+        'products',
+        {
+          settings,
+          categories,
+          products: normalized,
+        },
+        pubRes?.cacheVersion,
+      );
       void createCloudBackup('auto').catch(() => {});
     },
-    [products, settings, categories, isCloudAdmin],
+    [products, settings, categories, isCloudAdmin, publishCatalogChange, invalidateRemoteAndLocalCache, createCloudBackup],
   );
 
+  // Local-only Soft Delete: moves product to server-side Trash Bin WITHOUT deleting from Appwrite.
   const deleteProduct = useCallback(
     async (id: string) => {
       if (!isCloudAdmin) {
-        throw new Error('يجب تسجيل الدخول كمسؤول سحابي لحذف المنتج');
+        throw new Error('يجب تسجيل الدخول كمسؤول لنقل المنتج إلى سلة المحذوفات');
       }
       const target = products.find((p) => p.id === id || p.sku === id);
-      await deleteAppwriteProduct(target?.id || target?.sku || id);
-      setProducts((prev) => {
-        const next = prev.filter((p) => p.id !== id && p.sku !== id);
-        writePublicCatalogCache({ settings, categories, products: next });
-        return next;
+      const targetId = target?.id || target?.sku || id;
+      const pubRes = await publishCatalogChange({
+        action: 'soft-delete-product',
+        id: targetId,
+        product: target || undefined,
       });
-      void createCloudBackup('auto').catch(() => {});
+      const nextProducts = products.filter((p) => p.id !== id && p.sku !== id);
+      setProducts(nextProducts);
+      await invalidateRemoteAndLocalCache(
+        'product-deleted',
+        'products',
+        {
+          settings,
+          categories,
+          products: nextProducts,
+        },
+        pubRes?.cacheVersion,
+      );
     },
-    [products, settings, categories, isCloudAdmin],
+    [products, settings, categories, isCloudAdmin, publishCatalogChange, invalidateRemoteAndLocalCache],
+  );
+
+  const restoreProductsFromTrash = useCallback(
+    async (ids: string[] | 'all') => {
+      if (!isCloudAdmin) {
+        throw new Error('يجب تسجيل الدخول كمسؤول لاسترجاع المنتجات');
+      }
+      const toRestore =
+        ids === 'all'
+          ? trashedProducts.map((t) => t.product)
+          : trashedProducts
+              .filter((t) => ids.includes(t.product.id) || ids.includes(t.product.sku))
+              .map((t) => t.product);
+      const pubRes =
+        ids === 'all'
+          ? await publishCatalogChange({ action: 'restore-all-products' })
+          : ids.length === 1
+            ? await publishCatalogChange({ action: 'restore-product', id: ids[0] })
+            : await publishCatalogChange({ action: 'restore-products', ids });
+      const merged = new Map<string, Product>();
+      toRestore.forEach((p) => merged.set(p.id || p.sku, p));
+      products.forEach((p) => {
+        const key = p.id || p.sku;
+        if (!merged.has(key)) merged.set(key, p);
+      });
+      const nextProducts = sortProductsForDisplay([...merged.values()]);
+      setProducts(nextProducts);
+      await invalidateRemoteAndLocalCache(
+        'product-added',
+        'products',
+        {
+          settings,
+          categories,
+          products: nextProducts,
+        },
+        pubRes?.cacheVersion,
+      );
+    },
+    [isCloudAdmin, trashedProducts, products, settings, categories, publishCatalogChange, invalidateRemoteAndLocalCache],
+  );
+
+  const permanentlyDeleteFromTrash = useCallback(
+    async (id: string) => {
+      if (!isCloudAdmin) {
+        throw new Error('يجب تسجيل الدخول كمسؤول للحذف النهائي المحلي');
+      }
+      await publishCatalogChange({ action: 'permanent-delete-product', id });
+    },
+    [isCloudAdmin, publishCatalogChange],
+  );
+
+  const toggleProductOutOfStock = useCallback(
+    async (id: string, outOfStock: boolean) => {
+      if (!isCloudAdmin) {
+        throw new Error('يجب تسجيل الدخول كمسؤول لتغيير حالة التوفر');
+      }
+      const pubRes = await publishCatalogChange({ action: 'set-out-of-stock', id, outOfStock });
+      const nextProducts = products.map((p) =>
+        p.id === id || p.sku === id ? { ...p, outOfStock } : p,
+      );
+      setProducts(nextProducts);
+      await invalidateRemoteAndLocalCache(
+        'product-updated',
+        'products',
+        {
+          settings,
+          categories,
+          products: nextProducts,
+        },
+        pubRes?.cacheVersion,
+      );
+    },
+    [isCloudAdmin, products, settings, categories, publishCatalogChange, invalidateRemoteAndLocalCache],
+  );
+
+  const saveNewYearOffer = useCallback(
+    async (offer: NewYearOfferConfig) => {
+      if (!isCloudAdmin) {
+        throw new Error('يجب تسجيل الدخول كمسؤول لحفظ إعدادات صفحة العروض');
+      }
+      const res = await publishCatalogChange({
+        action: 'update-new-year-offer',
+        newYearOffer: offer,
+      });
+      const savedOffer = res?.newYearOffer || offer;
+      const nextSettings: StoreSettings = { ...settings, newYearOffer: savedOffer };
+      setSettings(nextSettings);
+      await invalidateRemoteAndLocalCache(
+        'settings-updated',
+        'settings',
+        {
+          settings: nextSettings,
+          categories,
+          products,
+        },
+        res?.cacheVersion,
+      );
+    },
+    [isCloudAdmin, settings, categories, products, publishCatalogChange, invalidateRemoteAndLocalCache],
+  );
+
+  const savePaymentMethodsLocal = useCallback(
+    async (methods: PaymentMethod[]) => {
+      if (!isCloudAdmin) {
+        throw new Error('يجب تسجيل الدخول كمسؤول لحفظ طرق الدفع');
+      }
+      const normalizedMethods = methods.map((m) => ({
+        ...m,
+        proof: String(m.key || '').toLowerCase().trim() === 'cod' ? false : Boolean(m.proof),
+      }));
+      const authHeader = await getAdminAuthHeader();
+
+      let savedMethods: PaymentMethod[] = normalizedMethods;
+      let etag = '';
+      let updatedAt = new Date().toISOString();
+      let version: number | undefined;
+      let catalogCacheVersion: number | undefined;
+      let savedViaServer = false;
+
+      if (authHeader) {
+        try {
+          const resp = await fetch('/api/admin/payment-methods', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: authHeader,
+            },
+            body: JSON.stringify({ paymentMethods: normalizedMethods }),
+          });
+          const json = (await resp.json().catch(() => null)) as {
+            ok?: boolean;
+            code?: string;
+            error?: string;
+            paymentMethods?: PaymentMethod[];
+            updatedAt?: string;
+            version?: number;
+            catalogCacheVersion?: number;
+          } | null;
+
+          if (resp.ok && json?.ok) {
+            savedViaServer = true;
+            if (Array.isArray(json.paymentMethods) && json.paymentMethods.length > 0) {
+              savedMethods = json.paymentMethods;
+            }
+            etag = resp.headers.get('ETag') || '';
+            updatedAt = json.updatedAt || updatedAt;
+            version = json.version;
+            catalogCacheVersion = json.catalogCacheVersion;
+          } else if (resp.status !== 503 && json?.code !== 'APPWRITE_SERVER_NOT_CONFIGURED') {
+            throw new Error(json?.error || 'تعذّر حفظ طرق الدفع في Appwrite');
+          }
+        } catch (err) {
+          // Only rethrow explicit server validation/auth/write errors; otherwise fall back to client Appwrite session.
+          if (err instanceof Error && !/Failed to fetch|NetworkError/i.test(err.message)) {
+            throw err;
+          }
+        }
+      }
+
+      if (!savedViaServer) {
+        const cloudSafe = sanitizeSettingsForCloud({
+          ...settings,
+          paymentMethods: normalizedMethods,
+          updatedAt,
+        });
+        await saveAppwriteSettings(cloudSafe, { broadcast: false });
+
+        // Immediately refresh Server Cache, ETag, disk cache & catalog mirror if server accepts Admin JWT.
+        if (authHeader) {
+          try {
+            const syncResp = await fetch('/api/admin/payment-methods/sync', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: authHeader,
+              },
+              body: JSON.stringify({ paymentMethods: normalizedMethods }),
+            });
+            const syncJson = (await syncResp.json().catch(() => null)) as {
+              ok?: boolean;
+              error?: string;
+              paymentMethods?: PaymentMethod[];
+              updatedAt?: string;
+              version?: number;
+              catalogCacheVersion?: number;
+            } | null;
+            if (syncResp.ok && syncJson?.ok) {
+              if (Array.isArray(syncJson.paymentMethods) && syncJson.paymentMethods.length > 0) {
+                savedMethods = syncJson.paymentMethods;
+              }
+              etag = syncResp.headers.get('ETag') || '';
+              updatedAt = syncJson.updatedAt || updatedAt;
+              version = syncJson.version;
+              catalogCacheVersion = syncJson.catalogCacheVersion;
+            } else if (syncResp.status === 400 || syncResp.status === 401 || syncResp.status === 403) {
+              throw new Error(syncJson?.error || 'تعذّر تحديث كاش طرق الدفع على الخادم');
+            }
+          } catch (err) {
+            if (err instanceof Error && !/Failed to fetch|NetworkError/i.test(err.message)) {
+              throw err;
+            }
+          }
+        }
+      }
+
+      writeClientPaymentMethodsCache(savedMethods, {
+        etag,
+        updatedAt,
+        version,
+      });
+      localOverridesRef.current = {
+        ...localOverridesRef.current,
+        paymentMethods: savedMethods,
+      };
+      const nextSettings: StoreSettings = { ...settings, paymentMethods: savedMethods, updatedAt };
+      setSettings(nextSettings);
+      await invalidateRemoteAndLocalCache(
+        'settings-updated',
+        'settings',
+        {
+          settings: nextSettings,
+          categories,
+          products,
+        },
+        catalogCacheVersion,
+      );
+    },
+    [isCloudAdmin, getAdminAuthHeader, settings, categories, products, invalidateRemoteAndLocalCache],
   );
 
   const upsertCategory = useCallback(
@@ -1732,21 +2503,38 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const clean = sanitizeCategoryForCloud(category);
       const applyLocalState = (prev: Category[]) => {
         const exists = prev.some((c) => c.id === clean.id || c.key === clean.key);
-        if (exists) {
-          return prev.map((c) => (c.id === clean.id || c.key === clean.key ? clean : c));
-        }
-        return [...prev, clean];
+        const next = exists
+          ? prev.map((c) => (c.id === clean.id || c.key === clean.key ? clean : c))
+          : [...prev, clean];
+        return [...next].sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
       };
 
-      await upsertAppwriteCategory(clean);
-      setCategories((prev) => {
-        const next = applyLocalState(prev);
-        writePublicCatalogCache({ settings, categories: next, products });
-        return next;
-      });
+      let pubRes: Awaited<ReturnType<typeof publishCatalogChange>> | null = null;
+      try {
+        pubRes = await publishCatalogChange({ action: 'upsert-category', category: clean });
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status === 404) {
+          await upsertAppwriteCategory(clean, { broadcast: false });
+        } else {
+          throw err;
+        }
+      }
+      const nextCategories = applyLocalState(categories);
+      setCategories(nextCategories);
+      await invalidateRemoteAndLocalCache(
+        'category-updated',
+        'categories',
+        {
+          settings,
+          categories: nextCategories,
+          products,
+        },
+        pubRes?.cacheVersion,
+      );
       void createCloudBackup('auto').catch(() => {});
     },
-    [settings, products, isCloudAdmin],
+    [settings, categories, products, isCloudAdmin, publishCatalogChange, invalidateRemoteAndLocalCache, createCloudBackup],
   );
 
   const deleteCategory = useCallback(
@@ -1755,15 +2543,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         throw new Error('يجب تسجيل الدخول كمسؤول سحابي لحذف التصنيف');
       }
       const target = categories.find((c) => c.id === id || c.key === id);
-      await deleteAppwriteCategory(target?.id || target?.key || id);
-      setCategories((prev) => {
-        const next = prev.filter((c) => c.id !== id && c.key !== id);
-        writePublicCatalogCache({ settings, categories: next, products });
-        return next;
-      });
+      const targetId = target?.id || target?.key || id;
+      let pubRes: Awaited<ReturnType<typeof publishCatalogChange>> | null = null;
+      try {
+        pubRes = await publishCatalogChange({ action: 'delete-category', id: targetId });
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status === 404) {
+          await deleteAppwriteCategory(targetId, { broadcast: false });
+        } else {
+          throw err;
+        }
+      }
+      const nextCategories = categories.filter((c) => c.id !== id && c.key !== id);
+      setCategories(nextCategories);
+      await invalidateRemoteAndLocalCache(
+        'category-deleted',
+        'categories',
+        {
+          settings,
+          categories: nextCategories,
+          products,
+        },
+        pubRes?.cacheVersion,
+      );
       void createCloudBackup('auto').catch(() => {});
     },
-    [categories, settings, products, isCloudAdmin],
+    [categories, settings, products, isCloudAdmin, publishCatalogChange, invalidateRemoteAndLocalCache, createCloudBackup],
   );
 
   const addCredentialManager = useCallback(
@@ -1826,9 +2632,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     await saveAppwriteSettings(initialSettings);
     setSettings(initialSettings);
-    writePublicCatalogCache({ settings: initialSettings, categories, products });
+    const authHeader = await getAdminAuthHeader();
+    const serverVer = await notifyServerCacheInvalidation('settings-updated', authHeader);
+    const written = await writeMultiLevelCatalogCache(
+      { settings: initialSettings, categories, products },
+      { reason: 'settings-updated', serverVersion: serverVer?.version },
+    );
+    broadcastCatalogInvalidation('settings-updated', written.version, 'settings');
     notify('تمت استعادة الإعدادات الافتراضية على Appwrite بنجاح');
-  }, [adminSession?.role, categories, products, notify]);
+  }, [adminSession?.role, categories, products, notify, getAdminAuthHeader]);
 
   const effectiveOrders = useMemo(() => {
     if (!adminSession) return customerOrders;
@@ -1912,6 +2724,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       upsertProduct,
       saveProductsOrder,
       deleteProduct,
+      trashedProducts,
+      localImagesList,
+      saveNewYearOffer,
+      savePaymentMethodsLocal,
+      restoreProductsFromTrash,
+      permanentlyDeleteFromTrash,
+      toggleProductOutOfStock,
+      refreshLocalOverrides,
       upsertCategory,
       deleteCategory,
       addCredentialManager,
@@ -1980,6 +2800,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       upsertProduct,
       saveProductsOrder,
       deleteProduct,
+      trashedProducts,
+      localImagesList,
+      saveNewYearOffer,
+      savePaymentMethodsLocal,
+      restoreProductsFromTrash,
+      permanentlyDeleteFromTrash,
+      toggleProductOutOfStock,
+      refreshLocalOverrides,
       upsertCategory,
       deleteCategory,
       addCredentialManager,

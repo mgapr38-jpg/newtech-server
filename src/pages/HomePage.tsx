@@ -201,6 +201,9 @@ export default function HomePage() {
             <img
               src={settings.heroImage}
               alt={settings.storeName}
+              loading="eager"
+              decoding="async"
+              fetchPriority="high"
               referrerPolicy="no-referrer"
               onError={() => setHeroImgFailed(true)}
               className="absolute inset-0 h-full w-full object-cover"
@@ -372,6 +375,8 @@ export default function HomePage() {
           <img
             src={safeMedia}
             alt={title || badge || 'عرض خاص'}
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() =>
               setOfferImgFailed((prev) => ({
@@ -528,14 +533,8 @@ export default function HomePage() {
           />
           {products.length === 0 ? (
             <div className="rounded-3xl border border-dashed border-black/10 bg-white px-6 py-14 text-center">
-              <p className="font-display text-[15px] font-bold text-[#1a1818]">لا توجد منتجات بعد</p>
-              <p className="mt-1 text-[12.5px] text-[#9C8A88]">أضف منتجاتك من لوحة التحكم لتظهر هنا.</p>
-              <Link
-                to="/admin"
-                className="mt-4 inline-flex h-10 items-center rounded-2xl bg-primary px-4 text-[12px] font-bold text-white"
-              >
-                لوحة التحكم
-              </Link>
+              <p className="font-display text-[15px] font-bold text-[#1a1818]">لا توجد منتجات متاحة حاليًا</p>
+              <p className="mt-1 text-[12.5px] text-[#9C8A88]">جارٍ تحديث الكتالوج، يرجى المحاولة مرة أخرى بعد قليل.</p>
             </div>
           ) : (
             <>
@@ -707,13 +706,6 @@ export default function HomePage() {
                 >
                   <ShieldCheck size={12} />
                   <span>سياسة الخصوصية والشروط</span>
-                </Link>
-                <Link
-                  to="/admin"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-black/[0.08] px-3 py-1.5 text-[10.5px] font-bold text-[#7A6C6A] transition hover:border-primary/30 hover:text-primary"
-                >
-                  <Lock size={12} />
-                  <span>دخول المالك</span>
                 </Link>
               </div>
             </div>

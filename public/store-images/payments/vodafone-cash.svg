@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80" width="240" height="80" role="img" aria-label="Vodafone Cash">
+  <defs>
+    <linearGradient id="vfRed" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E60000"/>
+      <stop offset="100%" stop-color="#B80000"/>
+    </linearGradient>
+  </defs>
+  <rect width="240" height="80" rx="14" fill="url(#vfRed)"/>
+  <g transform="translate(18, 16)">
+    <circle cx="24" cy="24" r="22" fill="#FFFFFF"/>
+    <path d="M26.5 11.5c-7.4 0-12.5 5.4-12.5 12.6 0 7.1 5.1 12.4 11.8 12.4 6.1 0 11-4.3 11-10.3 0-4.9-3.4-8.8-8.1-9.1-.8-.1-1.6 0-2.4.2 1.2-2.6 3.5-4.3 6.2-4.8-1.4-.7-3.4-1-6-1z" fill="#E60000"/>
+  </g>
+  <text x="74" y="39" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif" font-size="21" font-weight="800" fill="#FFFFFF" letter-spacing="-0.3">Vodafone</text>
+  <text x="74" y="59" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif" font-size="16" font-weight="700" fill="#FFE3E3" letter-spacing="1.2">CASH</text>
+</svg>

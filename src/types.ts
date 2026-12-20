@@ -17,6 +17,12 @@ export interface PaymentMethod {
   details: string;
   proof: boolean;
   enabled: boolean;
+  logo?: string;
+  paymentUrl?: string;
+  checkoutUrl?: string;
+  returnUrl?: string;
+  passOrderParams?: boolean;
+  order?: number;
 }
 
 export interface DeliveryMethod {
@@ -75,7 +81,47 @@ export interface StoreSettings {
   promoPopupCtaLabel?: string;
   promoPopupCtaLink?: string;
   promoOffers?: PromoOfferSlide[];
+  newYearOffer?: NewYearOfferConfig;
   updatedAt?: string;
+}
+
+export interface NewYearOfferSections {
+  hero: boolean;
+  offers: boolean;
+  bestSellers: boolean;
+  categories: boolean;
+}
+
+export interface NewYearOfferConfig {
+  enabled: boolean;
+  badgeText: string;
+  title: string;
+  subtitle: string;
+  primaryColor: string;
+  accentColor: string;
+  bgColor: string;
+  bannerImage: string;
+  heroCtaLabel: string;
+  heroCtaLink: string;
+  enterStoreLabel: string;
+  enterStoreLink: string;
+  offersSectionTitle: string;
+  offersSectionSubtitle: string;
+  bestSellersTitle: string;
+  bestSellersSubtitle: string;
+  categoriesTitle: string;
+  categoriesSubtitle: string;
+  featuredProductIds: string[];
+  sections: NewYearOfferSections;
+  startDate: string;
+  endDate: string;
+  updatedAt?: string;
+}
+
+export interface TrashedProduct {
+  product: Product;
+  deletedAt: string;
+  deletedBy?: string;
 }
 
 export interface PromoOfferSlide {
@@ -118,6 +164,7 @@ export interface Product {
   images: string[];
   credit: string;
   sortOrder?: number;
+  outOfStock?: boolean;
   createdAt: string;
 }
 

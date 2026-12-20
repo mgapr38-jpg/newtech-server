@@ -93,6 +93,7 @@ export default function AccountPage() {
   };
 
   const [trackInput, setTrackInput] = useState(initialOrderParam);
+  const [trackPhone, setTrackPhone] = useState(profile?.phone || '');
   const [trackingLoading, setTrackingLoading] = useState(false);
   const [trackingError, setTrackingError] = useState<string | null>(null);
   const [trackingResult, setTrackingResult] = useState<OrderTrackingInfo | null>(null);
@@ -116,7 +117,7 @@ export default function AccountPage() {
   }, [profile]);
 
   const runLookup = useCallback(
-    async (rawOrderNo: string) => {
+    async (rawOrderNo: string, rawPhone?: string) => {
       const cleaned = rawOrderNo.trim().toUpperCase();
       if (!cleaned) {
         setTrackingError('يرجى إدخال معرف الطلب أولًا (مثال: NT-261127-1234)');
@@ -126,10 +127,10 @@ export default function AccountPage() {
       setTrackingLoading(true);
       setTrackingError(null);
       try {
-        const res = await trackOrderById(cleaned);
+        const res = await trackOrderById(cleaned, rawPhone ?? trackPhone);
         if (!res) {
           setTrackingResult(null);
-          setTrackingError(`لم يتم العثور على طلب بالمعرف ${cleaned}. تأكد من الرقم وحاول مرة أخرى.`);
+          setTrackingError('لم يتم العثور على طلب بهذا الرقم وبيانات التحقق.');
         } else {
           setTrackingResult(res);
           setSearchParams(new URLSearchParams({ order: res.orderNo }), { replace: true });
@@ -141,7 +142,7 @@ export default function AccountPage() {
         setTrackingLoading(false);
       }
     },
-    [trackOrderById, setSearchParams],
+    [trackOrderById, trackPhone, setSearchParams],
   );
 
   useEffect(() => {
@@ -152,7 +153,7 @@ export default function AccountPage() {
 
   const handleTrackSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    runLookup(trackInput);
+    runLookup(trackInput, trackPhone);
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -368,6 +369,15 @@ export default function AccountPage() {
                 placeholder="أدخل معرف الطلب مثل NT-261127-1234"
                 dir="ltr"
                 className="w-full bg-transparent text-right text-[14px] font-bold text-[#1a1818] placeholder:text-right placeholder:font-medium placeholder:text-[#B4A2A0] focus:outline-none"
+              />
+            </label>
+            <label className="flex items-center gap-2 rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-4 py-3 sm:w-52 focus-within:border-primary/40 focus-within:bg-white">
+              <input
+                value={trackPhone}
+                onChange={(e) => setTrackPhone(e.target.value)}
+                placeholder="رقم الجوال للتحقق"
+                dir="ltr"
+                className="w-full bg-transparent text-right text-[13.5px] font-bold text-[#1a1818] placeholder:text-right placeholder:font-medium placeholder:text-[#B4A2A0] focus:outline-none"
               />
             </label>
             <button

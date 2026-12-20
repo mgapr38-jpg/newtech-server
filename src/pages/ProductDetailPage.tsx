@@ -110,7 +110,10 @@ export default function ProductDetailPage({ sku }: { sku: string }) {
 
   const features = Array.isArray(product.features) ? product.features.filter(Boolean) : [];
 
+  const isOutOfStock = Boolean(product.outOfStock);
+
   const handleBuyNow = () => {
+    if (isOutOfStock) return;
     addToCart(product, qty);
     navigate('/checkout');
   };
@@ -144,8 +147,19 @@ export default function ProductDetailPage({ sku }: { sku: string }) {
               src={images[activeImgIdx] || product.image}
               alt={product.name}
               className="aspect-square w-full"
+              imgClassName={isOutOfStock ? 'scale-[1.03] blur-[6px]' : ''}
             />
-            {images.length > 0 && (
+            {isOutOfStock && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 p-4">
+                <span
+                  dir="ltr"
+                  className="rounded-xl border border-white/45 bg-black/70 px-5 py-2.5 text-center font-display text-lg font-black tracking-widest text-white shadow-2xl md:text-2xl"
+                >
+                  OUT OF STOCK
+                </span>
+              </div>
+            )}
+            {images.length > 0 && !isOutOfStock && (
               <span className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3 py-1.5 text-[10.5px] font-bold text-white backdrop-blur">
                 <ZoomIn size={12} />
                 <span>اضغط للتكبير</span>
@@ -230,7 +244,7 @@ export default function ProductDetailPage({ sku }: { sku: string }) {
             <span className="font-display text-[28px] font-extrabold text-primary tabular-nums md:text-3xl">
               {money(product.price)}
             </span>
-            {product.oldPrice && product.oldPrice > product.price ? (
+            {product.oldPrice && Number(product.oldPrice) > Number(product.price) ? (
               <span className="mb-1.5 text-[14px] font-medium text-[#C0AEAC] line-through tabular-nums">
                 {money(product.oldPrice)}
               </span>
@@ -266,44 +280,57 @@ export default function ProductDetailPage({ sku }: { sku: string }) {
 
           {/* Purchase Controls */}
           <div className="mt-6 flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-1 rounded-2xl border border-black/[0.08] bg-white p-1">
+            {isOutOfStock ? (
               <button
                 type="button"
-                onClick={() => setQty((q) => Math.max(1, q - 1))}
-                aria-label="تقليل الكمية"
-                className="grid h-10 w-10 place-items-center rounded-xl text-[#5B5150] transition hover:bg-black/[0.05]"
+                disabled
+                aria-disabled="true"
+                className="inline-flex h-12 flex-1 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-2xl border border-black/10 bg-[#F2ECEB] px-5 text-[14px] font-extrabold text-[#7A6C6A]"
               >
-                <Minus size={16} />
+                <span>نفد المخزون</span>
               </button>
-              <span className="w-8 text-center text-[14px] font-extrabold text-[#1a1818] tabular-nums">
-                {qty}
-              </span>
-              <button
-                type="button"
-                onClick={() => setQty((q) => Math.min(99, q + 1))}
-                aria-label="زيادة الكمية"
-                className="grid h-10 w-10 place-items-center rounded-xl text-[#5B5150] transition hover:bg-black/[0.05]"
-              >
-                <Plus size={16} />
-              </button>
-            </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-1 rounded-2xl border border-black/[0.08] bg-white p-1">
+                  <button
+                    type="button"
+                    onClick={() => setQty((q) => Math.max(1, q - 1))}
+                    aria-label="تقليل الكمية"
+                    className="grid h-10 w-10 place-items-center rounded-xl text-[#5B5150] transition hover:bg-black/[0.05]"
+                  >
+                    <Minus size={16} />
+                  </button>
+                  <span className="w-8 text-center text-[14px] font-extrabold text-[#1a1818] tabular-nums">
+                    {qty}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQty((q) => Math.min(99, q + 1))}
+                    aria-label="زيادة الكمية"
+                    className="grid h-10 w-10 place-items-center rounded-xl text-[#5B5150] transition hover:bg-black/[0.05]"
+                  >
+                    <Plus size={16} />
+                  </button>
+                </div>
 
-            <button
-              type="button"
-              onClick={() => addToCart(product, qty)}
-              className="inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-primary px-5 text-[14px] font-extrabold text-white shadow-[0_14px_28px_-14px_rgba(224,69,80,0.9)] transition hover:bg-primary-hover active:scale-[0.98]"
-            >
-              <ShoppingBag size={17} />
-              <span>أضف إلى السلة</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => addToCart(product, qty)}
+                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-primary px-5 text-[14px] font-extrabold text-white shadow-[0_14px_28px_-14px_rgba(224,69,80,0.9)] transition hover:bg-primary-hover active:scale-[0.98]"
+                >
+                  <ShoppingBag size={17} />
+                  <span>أضف إلى السلة</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={handleBuyNow}
-              className="inline-flex h-12 items-center justify-center whitespace-nowrap rounded-2xl bg-[#1a1818] px-5 text-[13.5px] font-extrabold text-white transition hover:bg-[#2d2929] active:scale-[0.98]"
-            >
-              اشترِ الآن
-            </button>
+                <button
+                  type="button"
+                  onClick={handleBuyNow}
+                  className="inline-flex h-12 items-center justify-center whitespace-nowrap rounded-2xl bg-[#1a1818] px-5 text-[13.5px] font-extrabold text-white transition hover:bg-[#2d2929] active:scale-[0.98]"
+                >
+                  اشترِ الآن
+                </button>
+              </>
+            )}
 
             {(() => {
               const prodKey = (product.sku || product.id || '').trim();

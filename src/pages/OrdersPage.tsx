@@ -194,6 +194,8 @@ export default function OrdersPage() {
                         <img
                           src={order.paymentProof}
                           alt="إيصال الدفع"
+                          loading="lazy"
+                          decoding="async"
                           className="h-14 w-14 rounded-xl object-cover"
                         />
                         <span className="text-[11.5px] font-bold text-[#5B5150]">صورة إيصال التحويل المرفقة</span>

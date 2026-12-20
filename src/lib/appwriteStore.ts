@@ -35,6 +35,13 @@ import {
   hydrateAppwriteRuntimeConfig,
   usernameToAppwriteAdminEmail,
 } from './appwrite';
+import {
+  canBackgroundRevalidate,
+  checkServerCacheVersion,
+  coalesceCatalogFetch,
+  readCatalogMeta,
+  type CacheInvalidationReason,
+} from './catalogCache';
 
 const getDbId = () => APPWRITE_CONFIG.databaseId;
 
@@ -67,39 +74,59 @@ export async function fetchAppwritePublicCatalog(): Promise<{
   categories: Category[];
   products: Product[];
 }> {
-  await hydrateAppwriteRuntimeConfig();
-  let settings: Partial<StoreSettings> | null = null;
-  try {
-    const doc = await appwriteDatabases.getDocument(getDbId(), APPWRITE_COLLECTIONS.settings, 'main');
-    settings = deserializeSettingsFromAppwrite(doc as unknown as Record<string, unknown>);
-  } catch {
-    settings = null;
-  }
+  return coalesceCatalogFetch(async () => {
+    await hydrateAppwriteRuntimeConfig();
+    let settings: Partial<StoreSettings> | null = null;
+    try {
+      const doc = await appwriteDatabases.getDocument(getDbId(), APPWRITE_COLLECTIONS.settings, 'main');
+      settings = deserializeSettingsFromAppwrite(doc as unknown as Record<string, unknown>);
+    } catch {
+      settings = null;
+    }
 
-  const [catDocs, prodDocs] = await Promise.all([
-    listAllDocuments(APPWRITE_COLLECTIONS.categories),
-    listAllDocuments(APPWRITE_COLLECTIONS.products),
-  ]);
+    const [catDocs, prodDocs] = await Promise.all([
+      listAllDocuments(APPWRITE_COLLECTIONS.categories),
+      listAllDocuments(APPWRITE_COLLECTIONS.products),
+    ]);
 
-  const categories = catDocs
-    .map(deserializeCategoryFromAppwrite)
-    .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+    const categories = catDocs
+      .map(deserializeCategoryFromAppwrite)
+      .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
 
-  const products = sortProductsForDisplay(
-    prodDocs.map(deserializeProductFromAppwrite),
-  );
+    const products = sortProductsForDisplay(
+      prodDocs.map(deserializeProductFromAppwrite),
+    );
 
-  return { settings, categories, products };
+    return { settings, categories, products };
+  });
 }
 
 type SyncTopic = 'settings' | 'categories' | 'products' | 'orders';
 const SYNC_CHANNEL_NAME = 'newtech_appwrite_sync_v1';
 
-function broadcastSyncTopic(topic: SyncTopic): void {
+interface SyncBroadcastMessage {
+  topic: SyncTopic;
+  ts: number;
+  invalidated?: boolean;
+  reason?: CacheInvalidationReason;
+  version?: number;
+}
+
+function broadcastSyncTopic(
+  topic: SyncTopic,
+  options?: { invalidated?: boolean; reason?: CacheInvalidationReason; version?: number },
+): void {
   try {
     if (typeof BroadcastChannel === 'undefined') return;
     const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
-    ch.postMessage({ topic, ts: Date.now() });
+    const msg: SyncBroadcastMessage = {
+      topic,
+      ts: Date.now(),
+      invalidated: options?.invalidated ?? true,
+      reason: options?.reason,
+      version: options?.version,
+    };
+    ch.postMessage(msg);
     ch.close();
   } catch {
     // Ignore environments without BroadcastChannel support
@@ -111,6 +138,7 @@ export function subscribeAppwriteCatalog(handlers: {
   onCategoriesChanged: () => void;
   onProductsChanged: () => void;
   onOrdersChanged?: () => void;
+  onCacheInvalidated?: (reason?: CacheInvalidationReason, version?: number) => void;
 }): () => void {
   if (typeof window === 'undefined') {
     return () => {};
@@ -119,17 +147,27 @@ export function subscribeAppwriteCatalog(handlers: {
   let disposed = false;
   let lastTriggerAt = 0;
 
-  const triggerSync = (topic?: SyncTopic) => {
+  const triggerSync = (
+    topic?: SyncTopic,
+    meta?: { invalidated?: boolean; reason?: CacheInvalidationReason; version?: number },
+  ) => {
     if (disposed) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const now = Date.now();
-    if (!topic && now - lastTriggerAt < 5000) return;
+    // Immediate execution on explicit cache invalidation from admin
+    if (!meta?.invalidated && !topic && now - lastTriggerAt < 5000) return;
     lastTriggerAt = now;
 
     if (topic === 'orders') {
       handlers.onOrdersChanged?.();
       return;
     }
+
+    if (meta?.invalidated && handlers.onCacheInvalidated) {
+      handlers.onCacheInvalidated(meta.reason, meta.version);
+      return;
+    }
+
     if (topic === 'categories') {
       handlers.onCategoriesChanged();
       return;
@@ -149,27 +187,67 @@ export function subscribeAppwriteCatalog(handlers: {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       bc = new BroadcastChannel(SYNC_CHANNEL_NAME);
-      bc.onmessage = (ev: MessageEvent<{ topic?: SyncTopic }>) => {
-        triggerSync(ev.data?.topic);
+      bc.onmessage = (ev: MessageEvent<SyncBroadcastMessage>) => {
+        triggerSync(ev.data?.topic, {
+          invalidated: ev.data?.invalidated,
+          reason: ev.data?.reason,
+          version: ev.data?.version,
+        });
       };
     }
   } catch {
     bc = null;
   }
 
+  const checkRemoteVersionAndSync = async (force = false) => {
+    if (disposed) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    if (handlers.onOrdersChanged) {
+      triggerSync('orders');
+      return;
+    }
+
+    // Check tiny /api/store/cache-version endpoint first (0 Appwrite DB reads!)
+    const remoteVer = await checkServerCacheVersion(force);
+    const localMeta = readCatalogMeta();
+    if (remoteVer) {
+      const knownServerVer = localMeta?.serverVersion ?? 0;
+      if (!localMeta || remoteVer.version > knownServerVer) {
+        triggerSync('products', {
+          invalidated: true,
+          reason: (remoteVer.lastReason as CacheInvalidationReason) || 'manual',
+          version: remoteVer.version,
+        });
+      }
+      // Server version checked — skip Appwrite DB read completely!
+      return;
+    }
+
+    // Fallback when running on static hosting without /api/store/cache-version:
+    // Respect background revalidate cooldown & avoid spamming Appwrite
+    if (!remoteVer && canBackgroundRevalidate(false)) {
+      const ageMs = localMeta?.ts ? Date.now() - localMeta.ts : Infinity;
+      if (ageMs >= 10 * 60 * 1000) {
+        triggerSync();
+      }
+    }
+  };
+
   const onVisibilityOrFocus = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    triggerSync();
+    void checkRemoteVersionAndSync(false);
   };
 
   window.addEventListener('focus', onVisibilityOrFocus);
   window.addEventListener('online', onVisibilityOrFocus);
   document.addEventListener('visibilitychange', onVisibilityOrFocus);
 
-  const intervalMs = handlers.onOrdersChanged ? 20_000 : 45_000;
+  // Admin orders poll every 30s; public storefront checks lightweight cache-version every 2m (0 Appwrite reads if unchanged)
+  const intervalMs = handlers.onOrdersChanged ? 30_000 : 120_000;
   const timerId = window.setInterval(() => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    triggerSync();
+    void checkRemoteVersionAndSync(false);
   }, intervalMs);
 
   return () => {
@@ -344,26 +422,46 @@ async function upsertDoc(
   }
 }
 
-export async function saveAppwriteSettings(settings: StoreSettings): Promise<void> {
+export async function saveAppwriteSettings(
+  settings: StoreSettings,
+  options: { broadcast?: boolean } = {},
+): Promise<void> {
   const payload = serializeSettingsForAppwrite(settings);
   await upsertDoc(APPWRITE_COLLECTIONS.settings, 'main', payload);
-  broadcastSyncTopic('settings');
+  if (options.broadcast !== false) {
+    broadcastSyncTopic('settings', { invalidated: true, reason: 'settings-updated' });
+  }
 }
 
-export async function upsertAppwriteProduct(product: Product): Promise<void> {
+export async function upsertAppwriteProduct(
+  product: Product,
+  isNew = false,
+  options: { broadcast?: boolean } = {},
+): Promise<void> {
   const safeId = toCaseSafeAppwriteId(product.id || product.sku, 'prod');
   await upsertDoc(APPWRITE_COLLECTIONS.products, safeId, serializeProductForAppwrite(product));
-  broadcastSyncTopic('products');
+  if (options.broadcast !== false) {
+    broadcastSyncTopic('products', {
+      invalidated: true,
+      reason: isNew ? 'product-added' : 'product-updated',
+    });
+  }
 }
 
-export async function deleteAppwriteProduct(id: string): Promise<void> {
+export async function deleteAppwriteProduct(
+  id: string,
+  options: { broadcast?: boolean } = {},
+): Promise<void> {
   await appwriteDatabases.deleteDocument(getDbId(), APPWRITE_COLLECTIONS.products, toCaseSafeAppwriteId(id, 'prod'));
-  broadcastSyncTopic('products');
+  if (options.broadcast !== false) {
+    broadcastSyncTopic('products', { invalidated: true, reason: 'product-deleted' });
+  }
 }
 
 export async function updateAppwriteProductsOrder(
   orderedProducts: Product[],
   previousOrderMap?: Map<string, number | undefined>,
+  options: { broadcast?: boolean } = {},
 ): Promise<number> {
   await hydrateAppwriteRuntimeConfig();
   const toUpdate: Array<{ product: Product; nextOrder: number }> = [];
@@ -417,27 +515,54 @@ export async function updateAppwriteProductsOrder(
     await Promise.all(batch.map(updateOne));
   }
 
-  broadcastSyncTopic('products');
+  if (options.broadcast !== false) {
+    broadcastSyncTopic('products', { invalidated: true, reason: 'products-reordered' });
+  }
   return toUpdate.length;
 }
 
-export async function upsertAppwriteCategory(category: Category): Promise<void> {
+export async function upsertAppwriteCategory(
+  category: Category,
+  options: { broadcast?: boolean } = {},
+): Promise<void> {
   const safeId = toCaseSafeAppwriteId(category.id || category.key, 'cat');
   await upsertDoc(APPWRITE_COLLECTIONS.categories, safeId, serializeCategoryForAppwrite(category));
-  broadcastSyncTopic('categories');
+  if (options.broadcast !== false) {
+    broadcastSyncTopic('categories', { invalidated: true, reason: 'category-updated' });
+  }
 }
 
-export async function deleteAppwriteCategory(id: string): Promise<void> {
+export async function deleteAppwriteCategory(
+  id: string,
+  options: { broadcast?: boolean } = {},
+): Promise<void> {
   await appwriteDatabases.deleteDocument(getDbId(), APPWRITE_COLLECTIONS.categories, toCaseSafeAppwriteId(id, 'cat'));
-  broadcastSyncTopic('categories');
+  if (options.broadcast !== false) {
+    broadcastSyncTopic('categories', { invalidated: true, reason: 'category-deleted' });
+  }
 }
 
 export async function placeAppwriteOrder(order: Order): Promise<void> {
   const docId = toSafeAppwriteId(order.orderNo);
+  const ownerUid = typeof order.customerUid === 'string' ? order.customerUid.trim() : '';
+  const docPermissions = ownerUid
+    ? [
+        Permission.read(Role.user(ownerUid)),
+        Permission.read(Role.team('admins')),
+        Permission.update(Role.team('admins')),
+        Permission.delete(Role.team('admins')),
+      ]
+    : [
+        Permission.read(Role.team('admins')),
+        Permission.update(Role.team('admins')),
+        Permission.delete(Role.team('admins')),
+      ];
+
   await upsertDoc(
     APPWRITE_COLLECTIONS.orders,
     docId,
-    serializeOrderForAppwrite({ ...order, customerUid: '' }),
+    serializeOrderForAppwrite({ ...order, customerUid: ownerUid }),
+    docPermissions,
   );
 
   const tracking: OrderTrackingInfo = {
@@ -460,6 +585,7 @@ export async function placeAppwriteOrder(order: Order): Promise<void> {
     APPWRITE_COLLECTIONS.orderTracking,
     docId,
     serializeTrackingForAppwrite(tracking),
+    docPermissions,
   );
   broadcastSyncTopic('orders');
 }
@@ -517,8 +643,10 @@ export async function fetchAppwriteAdminOverview(): Promise<{
 }
 
 export async function fetchAppwriteCustomerOrders(uid: string): Promise<Order[]> {
+  const safeUid = String(uid || '').trim();
+  if (!safeUid) return [];
   const docs = await listAllDocuments(APPWRITE_COLLECTIONS.orders, [
-    Query.equal('customerUid', uid),
+    Query.equal('customerUid', safeUid),
     Query.orderDesc('placedAt'),
   ]);
   return docs.map(deserializeOrderFromAppwrite);

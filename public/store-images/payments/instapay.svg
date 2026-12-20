@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80" width="240" height="80" role="img" aria-label="InstaPay">
+  <defs>
+    <linearGradient id="ipBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4A1D7E"/>
+      <stop offset="55%" stop-color="#6E2CA8"/>
+      <stop offset="100%" stop-color="#9A36B5"/>
+    </linearGradient>
+    <linearGradient id="ipAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF7A29"/>
+      <stop offset="100%" stop-color="#FFC13B"/>
+    </linearGradient>
+  </defs>
+  <rect width="240" height="80" rx="14" fill="url(#ipBg)"/>
+  <g transform="translate(18, 16)">
+    <rect width="48" height="48" rx="12" fill="rgba(255,255,255,0.14)"/>
+    <path d="M27 10L15 26h9l-2 12 12-16h-9l2-12z" fill="url(#ipAccent)"/>
+    <path d="M35 16c2 2.4 3 5.2 3 8s-1 5.6-3 8" stroke="#ffffff" stroke-opacity="0.7" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+  </g>
+  <text x="78" y="42" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif" font-size="25" font-weight="800" fill="#FFFFFF" letter-spacing="-0.4">InstaPay</text>
+  <text x="79" y="59" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif" font-size="10.5" font-weight="600" fill="#F2E6FF" letter-spacing="1.2">INSTANT PAYMENT</text>
+</svg>

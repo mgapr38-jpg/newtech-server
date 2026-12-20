@@ -11,7 +11,7 @@ export const APPWRITE_CONFIG: {
 } = {
   endpoint: (env.VITE_APPWRITE_ENDPOINT || 'https://fra.cloud.appwrite.io/v1').trim(),
   projectId: (env.VITE_APPWRITE_PROJECT_ID || '6b0c9f530016e1a1b5c7').trim(),
-  databaseId: (env.VITE_APPWRITE_DATABASE_ID || 'newtech_db').trim(),
+  databaseId: (env.VITE_APPWRITE_DATABASE_ID || 'new_tech_db').trim(),
   mediaBucketId: (env.VITE_APPWRITE_MEDIA_BUCKET_ID || 'store_media').trim(),
 };
 

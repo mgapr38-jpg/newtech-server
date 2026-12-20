@@ -208,13 +208,18 @@ export function serializeProductForAppwrite(product: Product): Record<string, un
   const sku = String(product.sku || product.id || '').trim().slice(0, 128);
   const images = Array.isArray(product.images) ? product.images.slice(0, 12) : [];
   const features = Array.isArray(product.features) ? product.features.slice(0, 100) : [];
+  const price = Math.max(1, Number(product.price) || 1);
+  const rawOld =
+    product.oldPrice !== null && product.oldPrice !== undefined && String(product.oldPrice).trim() !== ''
+      ? Number(product.oldPrice)
+      : NaN;
   const payload: Record<string, unknown> = {
     id: String(product.id || sku).slice(0, 128),
     sku,
     name: String(product.name || '').slice(0, 240),
     category: String(product.category || 'headphones').slice(0, 128),
-    price: Math.max(1, Number(product.price) || 1),
-    oldPrice: product.oldPrice !== null && product.oldPrice !== undefined ? Number(product.oldPrice) : null,
+    price,
+    oldPrice: Number.isFinite(rawOld) && rawOld > price ? rawOld : null,
     badge: String(product.badge || '').slice(0, 80),
     rating: Number(product.rating) || 0,
     ownerRating: Number(product.ownerRating) || 0,
@@ -240,13 +245,18 @@ export function deserializeProductFromAppwrite(doc: Record<string, unknown>): Pr
     rawSortOrder !== null && rawSortOrder !== undefined && rawSortOrder !== '' && Number.isFinite(Number(rawSortOrder))
       ? Number(rawSortOrder)
       : undefined;
+  const price = Number(doc.price) || 0;
+  const rawOld =
+    doc.oldPrice === null || doc.oldPrice === undefined || String(doc.oldPrice).trim() === ''
+      ? NaN
+      : Number(doc.oldPrice);
   return {
     id: String(doc.id || doc.$id || ''),
     sku: String(doc.sku || doc.id || doc.$id || ''),
     name: String(doc.name || ''),
     category: String(doc.category || 'headphones'),
-    price: Number(doc.price) || 0,
-    oldPrice: doc.oldPrice === null || doc.oldPrice === undefined ? null : Number(doc.oldPrice),
+    price,
+    oldPrice: Number.isFinite(rawOld) && rawOld > price ? rawOld : null,
     badge: String(doc.badge || ''),
     rating: Number(doc.rating) || 0,
     ownerRating: Number(doc.ownerRating) || 0,

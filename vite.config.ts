@@ -68,6 +68,8 @@ export default defineConfig(() => {
           navigateFallback: null,
           navigateFallbackDenylist: [
             /^\/api\//,
+            /^\/admin/,
+            /^\/owner/,
             /^\/\.well-known\//,
             /^\/robots\.txt$/,
             /^\/sitemap\.xml$/,
@@ -75,17 +77,36 @@ export default defineConfig(() => {
           ],
           runtimeCaching: [
             {
+              urlPattern: ({ url }) => url.pathname === '/api/store/cache-version',
+              handler: 'NetworkOnly',
+            },
+            {
               urlPattern: ({ url }) => url.pathname.startsWith('/api/store/'),
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'store-catalog-cache',
-                networkTimeoutSeconds: 3,
+                cacheName: 'store-catalog-swr-cache',
+                networkTimeoutSeconds: 4,
                 expiration: {
-                  maxEntries: 24,
-                  maxAgeSeconds: 60 * 60,
+                  maxEntries: 32,
+                  maxAgeSeconds: 60 * 60 * 24,
                 },
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ url }) => url.pathname === '/catalog-fallback.json',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'static-catalog-cache',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 4,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [200],
                 },
               },
             },
@@ -96,7 +117,21 @@ export default defineConfig(() => {
               options: {
                 cacheName: 'store-media-cache',
                 expiration: {
-                  maxEntries: 150,
+                  maxEntries: 600,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fra\.cloud\.appwrite\.io\/v1\/storage\/buckets\/.*\/files\/.*\/view/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'appwrite-media-cache',
+                expiration: {
+                  maxEntries: 200,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
