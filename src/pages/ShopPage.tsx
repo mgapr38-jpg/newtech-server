@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { ArrowUpDown, ChevronLeft, ChevronRight, Search, Sparkles, X } from 'lucide-react';
-import { useSearchParams } from '../context/RouterContext';
+import { useRouter, useSearchParams } from '../context/RouterContext';
 import { useStore } from '../context/StoreContext';
 import { ProductCard } from '../components/StoreUI';
 import { getOffers2027Products, resolveNewYearOffer } from '../lib/newYearOffer';
@@ -15,8 +15,20 @@ const SORT_OPTIONS = [
   { key: 'rating', label: 'الأعلى تقييمًا' },
 ];
 
+function parsePositivePage(raw: string | null): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+}
+
 export default function ShopPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    action,
+    saveShopBrowseState,
+    getShopBrowseState,
+    markShopResetIntent,
+    consumeShopResetIntent,
+  } = useRouter();
   const {
     settings,
     products,
@@ -26,6 +38,7 @@ export default function ShopPage() {
     scopeKeys,
     catLabel,
     favorites,
+    cloudSyncState,
   } = useStore();
 
   const cat = searchParams.get('cat') || 'all';
@@ -33,16 +46,37 @@ export default function ShopPage() {
   const favOnly = searchParams.get('fav') === '1';
   const q = searchParams.get('q') || '';
   const sort = searchParams.get('sort') || 'featured';
-  const [page, setPage] = useState(1);
+  const urlPage = parsePositivePage(searchParams.get('page'));
+  const restoredOnceRef = useRef(false);
+  const skippingPersistRef = useRef(false);
 
   const newYearOffer = useMemo(
     () => resolveNewYearOffer(settings.newYearOffer, settings.heroImage),
     [settings.newYearOffer, settings.heroImage],
   );
 
+  // When reopening bare /shop without query params (and not from an explicit "All" reset click),
+  // restore the last valid browsing state (category, filters, sort, search, page, scroll).
   useEffect(() => {
-    setPage(1);
-  }, [cat, offersOnly, favOnly, q, sort]);
+    if (restoredOnceRef.current) return;
+    restoredOnceRef.current = true;
+    const rawSearch = searchParams.toString();
+    if (rawSearch) return;
+    if (consumeShopResetIntent()) return;
+    const saved = getShopBrowseState();
+    if (!saved || !saved.url || saved.url === '/shop') return;
+    if (action !== 'POP' && !saved.url.includes('page=') && saved.cat === 'all' && !saved.offers && !saved.fav && !saved.q && saved.sort === 'featured') {
+      return;
+    }
+    if (categories.length > 0 && saved.cat !== 'all' && !categories.some((c) => c.key === saved.cat)) {
+      return;
+    }
+    const qs = saved.url.includes('?') ? saved.url.slice(saved.url.indexOf('?') + 1) : '';
+    if (qs) {
+      skippingPersistRef.current = true;
+      setSearchParams(qs, { replace: true, restoreScroll: true });
+    }
+  }, [action, categories, consumeShopResetIntent, getShopBrowseState, searchParams, setSearchParams]);
 
   const setParam = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams.toString());
@@ -53,6 +87,11 @@ export default function ShopPage() {
     }
     if (key === 'cat') {
       next.delete('offers');
+    }
+    // Changing any filter/search/sort explicitly resets pagination to page 1.
+    next.delete('page');
+    if (next.toString() === '') {
+      markShopResetIntent();
     }
     setSearchParams(next, { replace: true });
   };
@@ -100,15 +139,74 @@ export default function ShopPage() {
   }, [products, offers2027List, favOnly, offersOnly, favorites, cat, q, sort, scopeKeys, catLabel]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const safePage = Math.min(page, totalPages);
+  const safePage = Math.min(urlPage, totalPages);
   const paginatedProducts = useMemo(() => {
     const start = (safePage - 1) * PAGE_SIZE;
     return filtered.slice(start, start + PAGE_SIZE);
   }, [filtered, safePage]);
 
+  // Normalize out-of-range ?page= ONLY once products have actually loaded (never wipe ?page=3 on refresh).
+  useEffect(() => {
+    if (!cloudSyncState.cloudLoaded || filtered.length === 0) return;
+    if (urlPage > totalPages) {
+      const next = new URLSearchParams(searchParams.toString());
+      if (totalPages <= 1) {
+        next.delete('page');
+      } else {
+        next.set('page', String(totalPages));
+      }
+      setSearchParams(next, { replace: true });
+    }
+  }, [cloudSyncState.cloudLoaded, filtered.length, urlPage, totalPages, searchParams, setSearchParams]);
+
+  // Persist current valid shop browsing state (without touching Appwrite or product data).
+  useEffect(() => {
+    if (skippingPersistRef.current) {
+      skippingPersistRef.current = false;
+      return;
+    }
+    const canonicalParams = new URLSearchParams();
+    if (cat !== 'all') canonicalParams.set('cat', cat);
+    if (offersOnly) canonicalParams.set('offers', '2027');
+    if (favOnly) canonicalParams.set('fav', '1');
+    if (q.trim()) canonicalParams.set('q', q);
+    if (sort !== 'featured') canonicalParams.set('sort', sort);
+    const persistedPage = !cloudSyncState.cloudLoaded || filtered.length === 0 ? urlPage : safePage;
+    if (persistedPage > 1) canonicalParams.set('page', String(persistedPage));
+    const qs = canonicalParams.toString();
+    const url = qs ? `/shop?${qs}` : '/shop';
+    saveShopBrowseState({
+      url,
+      cat,
+      offers: offersOnly,
+      fav: favOnly,
+      q,
+      sort,
+      page: persistedPage,
+    });
+  }, [
+    cat,
+    offersOnly,
+    favOnly,
+    q,
+    sort,
+    urlPage,
+    safePage,
+    filtered.length,
+    cloudSyncState.cloudLoaded,
+    saveShopBrowseState,
+  ]);
+
   const goToPage = (nextPage: number) => {
     const clamped = Math.max(1, Math.min(totalPages, nextPage));
-    setPage(clamped);
+    if (clamped === safePage) return;
+    const next = new URLSearchParams(searchParams.toString());
+    if (clamped <= 1) {
+      next.delete('page');
+    } else {
+      next.set('page', String(clamped));
+    }
+    setSearchParams(next, { replace: false, skipScrollTop: true });
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -167,6 +265,8 @@ export default function ShopPage() {
             onClick={() => {
               const next = new URLSearchParams(searchParams.toString());
               next.delete('offers');
+              next.delete('page');
+              if (next.toString() === '') markShopResetIntent();
               setSearchParams(next, { replace: true });
             }}
             className="shrink-0 rounded-2xl border border-black/[0.08] bg-white px-4 py-2 text-[12px] font-extrabold text-[#1a1818] transition hover:border-primary/35 hover:text-primary"
@@ -234,6 +334,8 @@ export default function ShopPage() {
             next.delete('cat');
             next.delete('fav');
             next.delete('offers');
+            next.delete('page');
+            if (next.toString() === '') markShopResetIntent();
             setSearchParams(next, { replace: true });
           }}
           className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-[12px] font-bold transition ${
@@ -251,6 +353,7 @@ export default function ShopPage() {
               const next = new URLSearchParams(searchParams.toString());
               next.delete('cat');
               next.delete('fav');
+              next.delete('page');
               next.set('offers', '2027');
               setSearchParams(next, { replace: true });
             }}
@@ -316,7 +419,10 @@ export default function ShopPage() {
             </p>
             <button
               type="button"
-              onClick={() => setSearchParams(new URLSearchParams(), { replace: true })}
+              onClick={() => {
+                markShopResetIntent();
+                setSearchParams(new URLSearchParams(), { replace: true });
+              }}
               className="mt-4 rounded-2xl bg-primary px-5 py-2.5 text-[12.5px] font-bold text-white"
             >
               إظهار كل المنتجات
@@ -325,8 +431,8 @@ export default function ShopPage() {
         ) : (
           <>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-3 md:gap-4 lg:grid-cols-4">
-              {paginatedProducts.map((product) => (
-                <ProductCard key={product.id} product={product} />
+              {paginatedProducts.map((product, index) => (
+                <ProductCard key={product.id} product={product} priority={index < 4} />
               ))}
             </div>
 

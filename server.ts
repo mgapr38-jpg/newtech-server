@@ -10,20 +10,31 @@ import http from 'http';
 import path from 'path';
 import dotenv from 'dotenv';
 import { Query } from 'node-appwrite';
+import { sanitizeFooterConfig, type FooterFallbackSeed } from './shared/footerConfig';
 import {
   APPWRITE_SERVER_CONFIG,
   bootstrapAppwriteOwnerAccount,
+  cleanupUnreferencedAppwriteFiles,
   createAppwriteServerServices,
   deleteAppwriteCategoryFromServer,
+  deleteAppwriteOrderFromServer,
+  deleteAppwriteProductFromServer,
   ensureAppwriteSchema,
   fetchAppwriteCatalogSnapshot,
   getAppwriteStatusSummary,
   isAppwriteServerConfigured,
+  listAppwriteCustomerOrdersFromServer,
+  listAppwriteOrdersFromServer,
   migrateBackupToAppwrite,
   provisionAppwriteAdminUser,
+  readAppwriteSettingsUpdatedAt,
   resolveActiveDatabaseId,
+  resolveActiveMediaBucketId,
+  saveAppwriteOrderFromServer,
   saveAppwriteSettingsFromServer,
   testAppwriteCloudConnection,
+  touchAppwriteCatalogVersion,
+  updateAppwriteOrderFromServer,
   updateAppwriteProductsOrderFromServer,
   uploadMediaBufferToAppwriteStorage,
   upsertAppwriteCategoryFromServer,
@@ -41,7 +52,7 @@ import {
 } from './server/appwriteBackup';
 import { APPWRITE_COLLECTIONS } from './shared/appwriteSchema';
 import { createPaymentMethodsService } from './server/paymentMethodsService';
-import type { Category, Product, StoreSettings } from './src/types';
+import type { Category, Order, Product, StoreSettings } from './src/types';
 dotenv.config();
 
 // ---------------------------------------------------------------------------
@@ -54,14 +65,12 @@ const STORE_DB_PATH = path.join(DATA_DIR, 'store-db.json');
 const OWNER_AUTH_PATH = path.join(DATA_DIR, 'owner-auth.json');
 const PROMO_MEDIA_DIR = path.join(DATA_DIR, 'promo-media');
 const SEED_PATH = path.join(ROOT_DIR, 'src', 'data', 'seedData.json');
-const CATALOG_FALLBACK_PATH = path.join(ROOT_DIR, 'public', 'catalog-fallback.json');
 const BACKUP_SEED_PATH = path.join(ROOT_DIR, 'backups', 'firestore-backup-pre-migration.json');
 
 const RAW_APP_URL = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
 const CANONICAL_ORIGIN = /^https?:\/\//i.test(RAW_APP_URL) ? RAW_APP_URL : 'https://new-tech-sound.ai.studio';
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const ORDER_NO_RE = /^NT-[0-9]{6}-[0-9]{4}$/;
-const AW_PREFIX = 'Bearer aw:';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -324,7 +333,7 @@ function stripBackupDocId(item: unknown): Record<string, unknown> {
 }
 
 function loadSeedData(): StoreDb {
-  for (const candidatePath of [CATALOG_FALLBACK_PATH, SEED_PATH, BACKUP_SEED_PATH]) {
+  for (const candidatePath of [SEED_PATH, BACKUP_SEED_PATH]) {
     if (!fs.existsSync(candidatePath)) continue;
     try {
       const seed = JSON.parse(fs.readFileSync(candidatePath, 'utf8'));
@@ -471,11 +480,21 @@ async function verifyPasswordHashAsync(password: string, salt: string, storedHex
   return crypto.timingSafeEqual(derived, stored);
 }
 
-function signSessionToken(payload: { sub: string; role: 'owner'; ver?: number }): string {
+function signSessionToken(payload: {
+  sub: string;
+  role: 'owner' | 'manager';
+  email?: string;
+  uid?: string;
+  ver?: number;
+  src?: 'env-owner' | 'appwrite';
+}): string {
   const body = {
     sub: payload.sub,
-    role: payload.role,
+    role: payload.role === 'owner' ? 'owner' : 'manager',
+    ...(payload.email ? { email: payload.email } : {}),
+    ...(payload.uid ? { uid: payload.uid } : {}),
     ver: payload.ver || 1,
+    src: payload.src || 'env-owner',
     exp: Date.now() + TOKEN_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(body), 'utf8').toString('base64url');
@@ -483,7 +502,13 @@ function signSessionToken(payload: { sub: string; role: 'owner'; ver?: number })
   return `${encoded}.${sig}`;
 }
 
-function verifySessionToken(token: string): { sub: string; role: 'owner' } | null {
+function verifySessionToken(token: string): {
+  sub: string;
+  role: 'owner' | 'manager';
+  email?: string;
+  uid?: string;
+  src: 'env-owner' | 'appwrite';
+} | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
@@ -492,14 +517,27 @@ function verifySessionToken(token: string): { sub: string; role: 'owner' } | nul
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
       sub?: string;
-      role?: 'owner';
+      role?: string;
+      email?: string;
+      uid?: string;
       ver?: number;
+      src?: string;
       exp?: number;
     };
-    if (!parsed.sub || parsed.role !== 'owner' || !parsed.exp || parsed.exp < Date.now()) return null;
-    const claimed = readClaimedOwner();
-    if (claimed && (claimed.tokenVersion || 1) !== (parsed.ver || 1)) return null;
-    return { sub: parsed.sub, role: 'owner' };
+    const role = parsed.role === 'owner' ? 'owner' : parsed.role === 'manager' ? 'manager' : null;
+    if (!parsed.sub || !role || !parsed.exp || parsed.exp < Date.now()) return null;
+    const src: 'env-owner' | 'appwrite' = parsed.src === 'appwrite' ? 'appwrite' : 'env-owner';
+    if (src === 'env-owner') {
+      const claimed = readClaimedOwner();
+      if (claimed && (claimed.tokenVersion || 1) !== (parsed.ver || 1)) return null;
+    }
+    return {
+      sub: parsed.sub,
+      role,
+      email: typeof parsed.email === 'string' && parsed.email ? parsed.email : undefined,
+      uid: typeof parsed.uid === 'string' && parsed.uid ? parsed.uid : undefined,
+      src,
+    };
   } catch {
     return null;
   }
@@ -510,6 +548,7 @@ function verifySessionToken(token: string): { sub: string; role: 'owner' } | nul
 // Catalog cache: the SERVER reads Appwrite Cloud (at most once per TTL).
 // ---------------------------------------------------------------------------
 const CATALOG_TTL_MS = 10 * 60 * 1000;
+const VERSION_CHECK_INTERVAL_MS = 15 * 1000; // Cross-instance freshness window (1 doc read max per 15s)
 const CATALOG_ERROR_BACKOFF_MS = 5 * 60 * 1000;
 const CATALOG_QUOTA_BACKOFF_MS = 30 * 60 * 1000;
 let catalogSyncedAt = 0;
@@ -520,19 +559,134 @@ let catalogSyncPromise: Promise<void> | null = null;
 let catalogCacheVersion = Date.now();
 let catalogCacheLastReason = 'startup';
 let catalogCacheUpdatedAt = new Date().toISOString();
+let catalogSource: 'appwrite-live' | 'appwrite-cache' | 'offline-fallback' = 'offline-fallback';
+let catalogLastSyncedIso: string | null = null;
+let catalogRemoteUpdatedAt: string | null = null;
+let catalogVersionCheckedAt = 0;
+let catalogVersionCheckPromise: Promise<boolean> | null = null;
+let versionSyncDirty = false;
+let versionSyncLastError: string | null = null;
+let versionSyncRetryAttempt = 0;
+let versionSyncRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let publicCatalogEtagMemo: { version: number; etag: string; payloadJson: string } | null = null;
+const appwriteReadStats = {
+  versionChecks: 0,
+  fullCatalogScans: 0,
+  versionStamps: 0,
+  versionStampFailures: 0,
+};
 
 function bumpCatalogCacheVersion(reason: string, forceResync = true) {
   catalogCacheVersion = Math.max(catalogCacheVersion + 1, Date.now());
   catalogCacheLastReason = String(reason || 'manual').slice(0, 64);
   catalogCacheUpdatedAt = new Date().toISOString();
+  publicCatalogEtagMemo = null;
   if (forceResync) {
     catalogSyncedAt = 0;
+    catalogVersionCheckedAt = 0;
   }
   return {
     version: catalogCacheVersion,
     updatedAt: catalogCacheUpdatedAt,
     lastReason: catalogCacheLastReason,
   };
+}
+
+function scheduleVersionSyncRetry(reason: string, targetIso: string) {
+  if (versionSyncRetryTimer) return;
+  const delays = [1000, 3000, 10_000];
+  if (versionSyncRetryAttempt >= delays.length) return;
+  const delay = delays[versionSyncRetryAttempt++];
+  versionSyncRetryTimer = setTimeout(() => {
+    versionSyncRetryTimer = null;
+    if (!versionSyncDirty) return;
+    void stampCatalogVersionInAppwrite(`${reason}-retry-${versionSyncRetryAttempt}`, targetIso);
+  }, delay);
+}
+
+async function stampCatalogVersionInAppwrite(
+  reason: string,
+  preferredIso?: string,
+): Promise<{ versionSynced: boolean; remoteUpdatedAt: string | null; error?: string }> {
+  const nextIso =
+    preferredIso && preferredIso.trim()
+      ? preferredIso.trim()
+      : new Date(Math.max(Date.now(), catalogCacheVersion)).toISOString();
+  if (!isAppwriteServerConfigured()) {
+    return { versionSynced: true, remoteUpdatedAt: nextIso };
+  }
+  try {
+    const stamped = await touchAppwriteCatalogVersion(nextIso);
+    catalogRemoteUpdatedAt = stamped;
+    catalogVersionCheckedAt = Date.now();
+    versionSyncDirty = false;
+    versionSyncLastError = null;
+    versionSyncRetryAttempt = 0;
+    if (versionSyncRetryTimer) {
+      clearTimeout(versionSyncRetryTimer);
+      versionSyncRetryTimer = null;
+    }
+    appwriteReadStats.versionStamps += 1;
+    return { versionSynced: true, remoteUpdatedAt: stamped };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    versionSyncDirty = true;
+    versionSyncLastError = msg;
+    // Never consider cache fresh when updatedAt failed to persist
+    catalogSyncedAt = 0;
+    catalogVersionCheckedAt = 0;
+    appwriteReadStats.versionStampFailures += 1;
+    console.warn(`[appwrite-sync] Failed to stamp store_settings/main.updatedAt (${reason}): ${msg}`);
+    scheduleVersionSyncRetry(reason, nextIso);
+    return { versionSynced: false, remoteUpdatedAt: null, error: msg };
+  }
+}
+
+async function checkRemoteCatalogVersion(force = false): Promise<boolean> {
+  if (!isAppwriteServerConfigured()) return false;
+  const now = Date.now();
+  const activeBackoff = catalogLastErrorWasQuota ? CATALOG_QUOTA_BACKOFF_MS : CATALOG_ERROR_BACKOFF_MS;
+  if (!force && catalogLastErrorAt && now - catalogLastErrorAt < activeBackoff) return false;
+  if (!force && !versionSyncDirty && now - catalogVersionCheckedAt < VERSION_CHECK_INTERVAL_MS) return false;
+  if (catalogVersionCheckPromise) return catalogVersionCheckPromise;
+
+  catalogVersionCheckPromise = (async () => {
+    try {
+      if (versionSyncDirty) {
+        await stampCatalogVersionInAppwrite('pending-dirty-sync', catalogCacheUpdatedAt);
+      }
+      appwriteReadStats.versionChecks += 1;
+      const remoteUpdatedAt = await readAppwriteSettingsUpdatedAt();
+      catalogVersionCheckedAt = Date.now();
+      if (!remoteUpdatedAt) return false;
+
+      if (!catalogRemoteUpdatedAt) {
+        catalogRemoteUpdatedAt = remoteUpdatedAt;
+        if (catalogSyncedAt === 0) {
+          await syncCatalogFromAppwrite(true);
+          return true;
+        }
+        return false;
+      }
+
+      if (remoteUpdatedAt !== catalogRemoteUpdatedAt) {
+        catalogRemoteUpdatedAt = remoteUpdatedAt;
+        catalogSyncedAt = 0;
+        await syncCatalogFromAppwrite(true);
+        bumpCatalogCacheVersion('remote-version-changed', false);
+        return true;
+      }
+      return false;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      catalogLastErrorAt = Date.now();
+      catalogLastErrorWasQuota = isAppwriteQuotaMessage(msg);
+      return false;
+    } finally {
+      catalogVersionCheckPromise = null;
+    }
+  })();
+  return catalogVersionCheckPromise;
 }
 
 function isAdminHostRequest(req: Request): boolean {
@@ -545,89 +699,80 @@ function isAdminHostRequest(req: Request): boolean {
 }
 
 function isAppwriteQuotaMessage(msg: string): boolean {
-  return /bandwidth limit|billing cycle|budget cap|plan limit|quota/i.test(msg);
+  return /bandwidth limit|billing cycle|budget cap|budget limit|budget_limit_exceeded|plan limit|quota/i.test(msg);
 }
 
-function syncCatalogFromAppwrite(): Promise<void> {
+function syncCatalogFromAppwrite(force = false): Promise<void> {
   const now = Date.now();
-  if (now - catalogSyncedAt < CATALOG_TTL_MS) return Promise.resolve();
+  if (!force && now - catalogSyncedAt < CATALOG_TTL_MS) return Promise.resolve();
   const activeBackoff = catalogLastErrorWasQuota ? CATALOG_QUOTA_BACKOFF_MS : CATALOG_ERROR_BACKOFF_MS;
-  if (now - catalogLastErrorAt < activeBackoff) return Promise.resolve();
+  if (!force && now - catalogLastErrorAt < activeBackoff) return Promise.resolve();
   if (catalogSyncPromise) return catalogSyncPromise;
 
   catalogSyncPromise = (async () => {
     try {
       if (!isAppwriteServerConfigured()) return;
       await resolveActiveDatabaseId();
+      appwriteReadStats.fullCatalogScans += 1;
       const snap = await fetchAppwriteCatalogSnapshot();
       const db = readStoreDb();
 
-      // Guard against partial snapshot overwriting full 138-product catalog
+      // Guard against empty or severely truncated snapshot overwriting a healthy catalog
       if (snap.products.length === 0 && db.products.length > 0) {
         catalogSyncedAt = Date.now();
         return;
       }
-      if (db.products.length >= 130 && snap.products.length < 130) {
+      if (db.products.length >= 20 && snap.products.length < Math.floor(db.products.length * 0.5)) {
         console.warn(
-          `[appwrite] Skipping partial snapshot (${snap.products.length} products) to protect full catalog (${db.products.length}).`,
+          `[appwrite] Skipping truncated snapshot (${snap.products.length} products) to protect healthy catalog (${db.products.length}).`,
         );
         catalogSyncedAt = Date.now();
         return;
       }
 
-      const overridesPath = path.resolve(DATA_DIR, 'local-catalog-overrides.json');
-      let parsedOverrides: {
-        trashedProducts?: Array<{ product?: Record<string, unknown> }>;
-        permanentlyExcludedIds?: string[];
-        outOfStockIds?: string[];
-        newYearOffer?: Record<string, unknown>;
-        paymentMethods?: Array<Record<string, unknown>>;
-      } = {};
-      try {
-        if (fs.existsSync(overridesPath)) {
-          parsedOverrides = JSON.parse(fs.readFileSync(overridesPath, 'utf8')) || {};
-        }
-      } catch {
-        parsedOverrides = {};
-      }
-
-      const excludedSet = new Set<string>(
-        [
-          ...(Array.isArray(parsedOverrides.permanentlyExcludedIds) ? parsedOverrides.permanentlyExcludedIds : []),
-          ...(Array.isArray(parsedOverrides.trashedProducts)
-            ? parsedOverrides.trashedProducts.flatMap((t) => [
-                String(t?.product?.id || '').trim(),
-                String(t?.product?.sku || '').trim(),
-              ])
-            : []),
-        ].filter(Boolean),
-      );
-      const oosSet = new Set<string>(
-        (Array.isArray(parsedOverrides.outOfStockIds) ? parsedOverrides.outOfStockIds : [])
-          .map((v) => String(v || '').trim())
-          .filter(Boolean),
-      );
-
       if (snap.settings) {
-        const mergedSettings: Record<string, unknown> = {
+        db.settings = {
           ...db.settings,
           ...(snap.settings as unknown as Record<string, unknown>),
         };
-        if (parsedOverrides.newYearOffer) {
-          mergedSettings.newYearOffer = parsedOverrides.newYearOffer;
-        }
-        if (Array.isArray(parsedOverrides.paymentMethods) && parsedOverrides.paymentMethods.length > 0) {
-          mergedSettings.paymentMethods = parsedOverrides.paymentMethods;
-        }
-        db.settings = mergedSettings;
       }
       if (snap.categories.length > 0) {
         db.categories = (snap.categories as unknown as Array<Record<string, unknown>>).map((c) => ({
           ...c,
+          id: String(c.id || c.key || '').trim(),
+          key: String(c.key || c.id || '').trim(),
           parent: String(c.parent || '').trim(),
         }));
       }
       if (snap.products.length > 0) {
+        const trashedExcluded = new Set<string>();
+        const oosSet = new Set<string>();
+        try {
+          const ovPath = path.resolve(DATA_DIR, 'local-catalog-overrides.json');
+          if (fs.existsSync(ovPath)) {
+            const ov = JSON.parse(fs.readFileSync(ovPath, 'utf8')) as {
+              trashedProducts?: Array<{ product?: Record<string, unknown> }>;
+              permanentlyExcludedIds?: string[];
+              outOfStockIds?: string[];
+            };
+            for (const id of ov.permanentlyExcludedIds || []) {
+              const clean = String(id || '').trim();
+              if (clean) trashedExcluded.add(clean);
+            }
+            for (const entry of ov.trashedProducts || []) {
+              const pid = String(entry?.product?.id || '').trim();
+              const psku = String(entry?.product?.sku || '').trim();
+              if (pid) trashedExcluded.add(pid);
+              if (psku) trashedExcluded.add(psku);
+            }
+            for (const id of ov.outOfStockIds || []) {
+              const clean = String(id || '').trim();
+              if (clean) oosSet.add(clean);
+            }
+          }
+        } catch {
+          // ignore unreadable overrides
+        }
         const seen = new Set<string>();
         const cleanProducts: Array<Record<string, unknown>> = [];
         for (const raw of snap.products as unknown as Array<Record<string, unknown>>) {
@@ -635,7 +780,7 @@ function syncCatalogFromAppwrite(): Promise<void> {
           const psku = String(raw.sku || raw.id || '').trim();
           const key = pid || psku;
           if (!key || seen.has(key)) continue;
-          if (excludedSet.has(pid) || excludedSet.has(psku)) continue;
+          if (trashedExcluded.has(pid) || trashedExcluded.has(psku)) continue;
           seen.add(key);
           const price = Math.max(0, Number(raw.price) || 0);
           const rawOld =
@@ -656,23 +801,36 @@ function syncCatalogFromAppwrite(): Promise<void> {
       }
 
       writeStoreDb(db);
+      const syncedIso = new Date().toISOString();
+      const remoteSettingsUpdatedAt =
+        snap.settings && typeof (snap.settings as unknown as Record<string, unknown>).updatedAt === 'string'
+          ? String((snap.settings as unknown as Record<string, unknown>).updatedAt).trim()
+          : '';
       catalogSyncedAt = Date.now();
+      catalogVersionCheckedAt = Date.now();
+      catalogLastSyncedIso = syncedIso;
+      if (remoteSettingsUpdatedAt) {
+        catalogRemoteUpdatedAt = remoteSettingsUpdatedAt;
+      }
+      publicCatalogEtagMemo = null;
+      catalogSource = 'appwrite-live';
       catalogLastErrorWasQuota = false;
       catalogQuotaLoggedOnce = false;
     } catch (err) {
       catalogLastErrorAt = Date.now();
       const msg = (err as Error)?.message || String(err);
       catalogLastErrorWasQuota = isAppwriteQuotaMessage(msg);
+      catalogSource = 'offline-fallback';
       if (catalogLastErrorWasQuota) {
         if (!catalogQuotaLoggedOnce) {
           catalogQuotaLoggedOnce = true;
           console.log(
-            '[appwrite] Bandwidth quota reached; serving local store copy cleanly for 30m:',
+            '[appwrite] Bandwidth quota reached; serving read-only cached store copy cleanly for 30m:',
             msg,
           );
         }
       } else {
-        console.log('[appwrite] Catalog sync paused; serving last saved copy:', msg);
+        console.log('[appwrite] Catalog sync paused; serving read-only cached copy:', msg);
       }
     } finally {
       catalogSyncPromise = null;
@@ -682,20 +840,29 @@ function syncCatalogFromAppwrite(): Promise<void> {
 }
 
 function extractAppwriteToken(req: Request): string {
-  const authHeader = req.headers.authorization || '';
-  return authHeader.startsWith(AW_PREFIX) ? authHeader.slice(AW_PREFIX.length).trim() : '';
+  const authHeader = String(req.headers.authorization || '').trim();
+  const awMatch = authHeader.match(/^Bearer\s+aw:(.+)$/i);
+  if (awMatch) return awMatch[1].trim();
+  const rawMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!rawMatch) return '';
+  const candidate = rawMatch[1].trim();
+  // Accept standard 3-part JWTs (Appwrite JWTs) while ignoring 2-part server HMAC session tokens.
+  return candidate.split('.').length === 3 ? candidate : '';
 }
 
 // ---------------------------------------------------------------------------
 // Authorization
 // ---------------------------------------------------------------------------
 async function resolveAdminIdentity(req: Request): Promise<AuthIdentity | null> {
-  const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) return null;
-  const rawToken = authHeader.slice(7).trim();
+  const authHeader = String(req.headers.authorization || '').trim();
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!bearerMatch) return null;
+  const rawToken = bearerMatch[1].trim();
+  if (!rawToken) return null;
 
-  if (rawToken.startsWith('aw:')) {
-    const jwt = rawToken.slice(3);
+  if (/^aw:/i.test(rawToken)) {
+    const jwt = rawToken.slice(3).trim();
+    if (!jwt) return null;
     const awUser = await verifyAppwriteJwtIdentity(jwt);
     if (!awUser?.role) return null;
     return {
@@ -706,15 +873,29 @@ async function resolveAdminIdentity(req: Request): Promise<AuthIdentity | null> 
   }
 
   const session = verifySessionToken(rawToken);
-  if (session) return { role: 'owner', username: session.sub, via: 'credentials' };
+  if (session) {
+    return {
+      role: session.role,
+      username: session.sub,
+      email: session.email,
+      via: 'credentials',
+    };
+  }
   return null;
 }
 
 const requireAdmin = asyncHandler(async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, private');
+  const authHeader = String(req.headers.authorization || '').trim();
+  const hasBearer = /^Bearer\s+\S+/i.test(authHeader);
   const identity = await resolveAdminIdentity(req);
   if (!identity) {
-    res.status(401).json({ error: 'غير مصرح بالدخول — يرجى تسجيل الدخول أولًا' });
+    res.status(401).json({
+      error: hasBearer
+        ? 'انتهت جلسة التحقق أو لا تملك صلاحية الإدارة — يرجى إعادة تسجيل الدخول'
+        : 'غير مصرح بالدخول — يرجى تسجيل الدخول أولًا',
+      code: hasBearer ? 'TOKEN_INVALID_OR_EXPIRED' : 'AUTH_MISSING',
+    });
     return;
   }
   req.authIdentity = identity;
@@ -779,6 +960,7 @@ function sanitizeSettingsPatch(
     ...Object.keys(DEFAULT_FALLBACK_SETTINGS),
     ...Object.keys(current),
     ...OWNER_ONLY_SETTING_KEYS,
+    'footerConfig',
   ]);
   allowed.delete('updatedAt');
   const out: Record<string, unknown> = {};
@@ -786,6 +968,12 @@ function sanitizeSettingsPatch(
   for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
     if (!allowed.has(k)) continue;
     if (OWNER_ONLY_SETTING_KEYS.has(k) && !isOwner) continue;
+    if (k === 'footerConfig') {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        out.footerConfig = sanitizeFooterConfig(v, current as FooterFallbackSeed);
+      }
+      continue;
+    }
     out[k] = cleanDeep(v);
   }
   return out;
@@ -1428,30 +1616,80 @@ async function startServer() {
     }),
   );
 
+  app.post(
+    '/api/auth/session',
+    loginLimiter,
+    asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, private');
+      const awJwt = extractAppwriteToken(req);
+      if (!awJwt) {
+        res.status(401).json({
+          error: 'رمز التحقق من Appwrite مطلوب',
+          code: 'AUTH_MISSING',
+        });
+        return;
+      }
+      const awUser = await verifyAppwriteJwtIdentity(awJwt);
+      if (!awUser) {
+        res.status(401).json({
+          error: 'انتهت صلاحية رمز Appwrite أو غير صالح — يرجى إعادة تسجيل الدخول',
+          code: 'TOKEN_INVALID_OR_EXPIRED',
+        });
+        return;
+      }
+      if (!awUser.role) {
+        res.status(403).json({
+          error: 'هذا الحساب غير مفعّل أو لا يملك صلاحيات الإدارة',
+          code: 'ADMIN_ROLE_REQUIRED',
+        });
+        return;
+      }
+      const username = awUser.email || awUser.uid;
+      const token = signSessionToken({
+        sub: username,
+        role: awUser.role,
+        email: awUser.email,
+        uid: awUser.uid,
+        src: 'appwrite',
+      });
+      res.json({
+        token,
+        role: awUser.role,
+        email: awUser.email,
+        uid: awUser.uid,
+        username,
+        expiresAt: Date.now() + TOKEN_TTL_MS,
+      });
+    }),
+  );
+
   app.get(
     '/api/auth/manager-check',
     asyncHandler(async (req, res) => {
-      if (!extractAppwriteToken(req)) {
-        res.json({ isAdmin: false, role: null });
-        return;
-      }
+      res.setHeader('Cache-Control', 'no-store, private');
       const identity = await resolveAdminIdentity(req);
       if (!identity) {
         res.json({ isAdmin: false, role: null });
         return;
       }
-      res.json({ isAdmin: true, role: identity.role, email: identity.email });
+      res.json({ isAdmin: true, role: identity.role, email: identity.email, username: identity.username });
     }),
   );
 
   // --- Public Store Routes ---
-  // Lightweight cache version endpoint (0 Appwrite DB reads!) used by storefront SWR clients
+  // Lightweight cache version endpoint (0 Appwrite reads inside 15s window; 1 doc read max per 15s)
   app.get('/api/store/cache-version', (_req, res) => {
+    if (isAppwriteServerConfigured() && Date.now() - catalogVersionCheckedAt >= VERSION_CHECK_INTERVAL_MS) {
+      void checkRemoteCatalogVersion(false);
+    }
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.json({
       version: catalogCacheVersion,
       updatedAt: catalogCacheUpdatedAt,
+      remoteUpdatedAt: catalogRemoteUpdatedAt,
       lastReason: catalogCacheLastReason,
+      versionSynced: !versionSyncDirty,
+      etag: publicCatalogEtagMemo?.etag || null,
     });
   });
 
@@ -1591,13 +1829,132 @@ async function startServer() {
     exportedAt: string;
   } | null = null;
 
-  const readPublicCatalogSource = () => {
-    const overrides = readLocalOverrides();
+  let localMediaMapMemo: { loadedAt: number; map: Record<string, string> } | null = null;
+  const getLocalMediaMap = (): Record<string, string> => {
+    const now = Date.now();
+    if (localMediaMapMemo && now - localMediaMapMemo.loadedAt < 60_000) {
+      return localMediaMapMemo.map;
+    }
+    const map: Record<string, string> = {};
     try {
-      if (fs.existsSync(CATALOG_FALLBACK_PATH)) {
-        const stat = fs.statSync(CATALOG_FALLBACK_PATH);
+      if (fs.existsSync(PUBLIC_STORE_IMAGES_DIR)) {
+        for (const file of fs.readdirSync(PUBLIC_STORE_IMAGES_DIR)) {
+          if (file.startsWith('.') || !/\.(webp|png|jpe?g|gif|avif|svg)$/i.test(file)) continue;
+          const base = file.replace(/\.[^.]+$/, '');
+          if (base && !map[base]) {
+            map[base] = `/store-images/${file}`;
+          }
+        }
+      }
+    } catch {
+      // ignore read errors
+    }
+    localMediaMapMemo = { loadedAt: now, map };
+    return map;
+  };
+
+  const rewriteAppwriteUrlToLocalCopy = (rawUrl: unknown, mediaMap: Record<string, string>): unknown => {
+    if (typeof rawUrl !== 'string') return rawUrl;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return rawUrl;
+    const m = trimmed.match(/\/storage\/buckets\/[^/]+\/files\/([^/?#]+)/);
+    if (!m) return rawUrl;
+    const local = mediaMap[m[1]];
+    return local || rawUrl;
+  };
+
+  const rewriteCatalogImagesToLocalCopies = (
+    settings: Record<string, unknown>,
+    categories: Array<Record<string, unknown>>,
+    products: Array<Record<string, unknown>>,
+  ): {
+    settings: Record<string, unknown>;
+    categories: Array<Record<string, unknown>>;
+    products: Array<Record<string, unknown>>;
+  } => {
+    const mediaMap = getLocalMediaMap();
+    const nextSettings = {
+      ...settings,
+      logo: rewriteAppwriteUrlToLocalCopy(settings.logo, mediaMap),
+      heroImage: rewriteAppwriteUrlToLocalCopy(settings.heroImage, mediaMap),
+      ...(Array.isArray(settings.promoOffers)
+        ? {
+            promoOffers: settings.promoOffers.map((offer) =>
+              offer && typeof offer === 'object'
+                ? {
+                    ...(offer as Record<string, unknown>),
+                    mediaUrl: rewriteAppwriteUrlToLocalCopy((offer as Record<string, unknown>).mediaUrl, mediaMap),
+                  }
+                : offer,
+            ),
+          }
+        : {}),
+    };
+    const nextCategories = categories.map((c) => ({
+      ...c,
+      iconImage: rewriteAppwriteUrlToLocalCopy(c.iconImage, mediaMap),
+    }));
+    const nextProducts = products.map((p) => {
+      const nextImg = rewriteAppwriteUrlToLocalCopy(p.image, mediaMap);
+      const nextImgs = Array.isArray(p.images)
+        ? p.images.map((u) => rewriteAppwriteUrlToLocalCopy(u, mediaMap))
+        : p.images;
+      return { ...p, image: nextImg, images: nextImgs };
+    });
+    return { settings: nextSettings, categories: nextCategories, products: nextProducts };
+  };
+
+  app.get('/api/store/local-media-map', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    res.json({ map: getLocalMediaMap() });
+  });
+
+  const EMERGENCY_CATALOG_PATH = path.join(ROOT_DIR, 'public', 'catalog-fallback.json');
+
+  const readPublicCatalogSource = () => {
+    // Primary source: Appwrite-backed server cache (data/store-db.json hydrated directly from Appwrite Cloud).
+    const db = readStoreDb();
+    if (isAppwriteServerConfigured() && (db.products?.length > 0 || db.categories?.length > 0)) {
+      const effectiveSource: 'appwrite-live' | 'appwrite-cache' | 'offline-fallback' =
+        catalogSource === 'offline-fallback'
+          ? 'offline-fallback'
+          : Date.now() - catalogSyncedAt < 60 * 1000
+            ? 'appwrite-live'
+            : 'appwrite-cache';
+      const overrides = readLocalOverrides();
+      const baseCats = deduplicateCategoriesList(db.categories || []);
+      const baseProds = deduplicateAndNormalizeProducts(db.products || [], {
+        trashedProducts: overrides.trashedProducts,
+        permanentlyExcludedIds: overrides.permanentlyExcludedIds,
+        outOfStockIds: overrides.outOfStockIds,
+      });
+      const baseSettings = db.settings || {};
+      if (catalogLastErrorWasQuota) {
+        const rewritten = rewriteCatalogImagesToLocalCopies(baseSettings, baseCats, baseProds);
+        return {
+          mtimeMs: 0,
+          source: 'offline-fallback' as const,
+          ...rewritten,
+          exportedAt: catalogLastSyncedIso || db.seededAt || catalogCacheUpdatedAt,
+        };
+      }
+      return {
+        mtimeMs: 0,
+        source: effectiveSource,
+        settings: baseSettings,
+        categories: baseCats,
+        products: baseProds,
+        exportedAt: catalogLastSyncedIso || db.seededAt || catalogCacheUpdatedAt,
+      };
+    }
+
+    // Emergency read-only recovery ONLY when Appwrite Cloud is unreachable / 402 budget_limit_exceeded
+    // and data/store-db.json is empty on a fresh container start. NEVER written to, NEVER marked appwrite-live.
+    try {
+      if (fs.existsSync(EMERGENCY_CATALOG_PATH)) {
+        const stat = fs.statSync(EMERGENCY_CATALOG_PATH);
         if (!staticCatalogMemo || staticCatalogMemo.mtimeMs !== stat.mtimeMs) {
-          const parsed = JSON.parse(fs.readFileSync(CATALOG_FALLBACK_PATH, 'utf8')) as {
+          const parsed = JSON.parse(fs.readFileSync(EMERGENCY_CATALOG_PATH, 'utf8')) as {
             settings?: Record<string, unknown>;
             categories?: Array<Record<string, unknown>>;
             products?: Array<Record<string, unknown>>;
@@ -1609,50 +1966,107 @@ async function startServer() {
             categories: deduplicateCategoriesList(Array.isArray(parsed.categories) ? parsed.categories : []),
             products: deduplicateAndNormalizeProducts(
               Array.isArray(parsed.products) ? parsed.products : [],
-              overrides,
             ),
             exportedAt: String(parsed.exportedAt || catalogCacheUpdatedAt),
           };
         }
         if (staticCatalogMemo.products.length > 0 || staticCatalogMemo.categories.length > 0) {
-          return staticCatalogMemo;
+          const rewritten = rewriteCatalogImagesToLocalCopies(
+            staticCatalogMemo.settings,
+            staticCatalogMemo.categories,
+            staticCatalogMemo.products,
+          );
+          return {
+            mtimeMs: staticCatalogMemo.mtimeMs,
+            source: 'offline-fallback' as const,
+            ...rewritten,
+            exportedAt: staticCatalogMemo.exportedAt,
+          };
         }
       }
     } catch {
-      // fall through to readStoreDb()
+      // fall through to empty store db
     }
-    const db = readStoreDb();
+
     return {
       mtimeMs: 0,
+      source: 'offline-fallback' as const,
       settings: db.settings,
       categories: deduplicateCategoriesList(db.categories || []),
-      products: deduplicateAndNormalizeProducts(db.products || [], overrides),
-      exportedAt: catalogCacheUpdatedAt,
+      products: deduplicateAndNormalizeProducts(db.products || []),
+      exportedAt: catalogLastSyncedIso || catalogCacheUpdatedAt,
     };
   };
 
   app.get(
     '/api/store/public',
-    asyncHandler(async (_req, res) => {
-      const db = readPublicCatalogSource();
-      const offers2027Count = getOffers2027ProductsList(db.products, db.categories, db.settings).length;
-      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, must-revalidate, stale-while-revalidate=300');
-      res.json({
-        settings: db.settings,
-        categories: db.categories,
-        products: db.products,
-        storefrontStats: {
-          totalProducts: db.products.length,
-          totalCategories: db.categories.length,
-          offers2027Count,
-        },
-        cacheVersion: catalogCacheVersion,
-        updatedAt: db.exportedAt || catalogCacheUpdatedAt,
-      });
+    asyncHandler(async (req, res) => {
+      let cacheStatus = 'memory-hit';
+      if (isAppwriteServerConfigured()) {
+        const errorBackoff = catalogLastErrorWasQuota ? CATALOG_QUOTA_BACKOFF_MS : CATALOG_ERROR_BACKOFF_MS;
+        const canRetryError = !catalogLastErrorAt || Date.now() - catalogLastErrorAt >= errorBackoff;
+        if (catalogSyncedAt === 0 && canRetryError) {
+          cacheStatus = 'full-sync';
+          await syncCatalogFromAppwrite();
+        } else if (
+          (versionSyncDirty || Date.now() - catalogVersionCheckedAt >= VERSION_CHECK_INTERVAL_MS) &&
+          canRetryError
+        ) {
+          const changed = await checkRemoteCatalogVersion(false);
+          cacheStatus = changed ? 'version-sync' : 'version-check-hit';
+        }
+      }
+
+      if (!publicCatalogEtagMemo || publicCatalogEtagMemo.version !== catalogCacheVersion) {
+        const db = readPublicCatalogSource();
+        const offers2027Count = getOffers2027ProductsList(db.products, db.categories, db.settings).length;
+        const payload = {
+          source: db.source,
+          quotaExceeded: catalogLastErrorWasQuota,
+          appwriteConfigured: isAppwriteServerConfigured(),
+          databaseId: APPWRITE_SERVER_CONFIG.databaseId,
+          mediaBucketId: APPWRITE_SERVER_CONFIG.mediaBucketId,
+          settings: db.settings,
+          categories: db.categories,
+          products: db.products,
+          storefrontStats: {
+            totalProducts: db.products.length,
+            totalCategories: db.categories.length,
+            offers2027Count,
+          },
+          cacheVersion: catalogCacheVersion,
+          versionSynced: !versionSyncDirty,
+          lastSyncedAt: catalogLastSyncedIso || db.exportedAt || catalogCacheUpdatedAt,
+          updatedAt: db.exportedAt || catalogCacheUpdatedAt,
+        };
+        const payloadJson = JSON.stringify(payload);
+        const hash = crypto.createHash('sha256').update(payloadJson).digest('hex').slice(0, 20);
+        publicCatalogEtagMemo = {
+          version: catalogCacheVersion,
+          etag: `"nt-${catalogCacheVersion}-${hash}"`,
+          payloadJson,
+        };
+      }
+
+      const etag = publicCatalogEtagMemo.etag;
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate, stale-while-revalidate=60');
+      res.setHeader('Vary', 'Accept-Encoding');
+
+      const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
+      if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}`)) {
+        res.setHeader('X-Catalog-Cache', 'etag-304');
+        res.status(304).end();
+        return;
+      }
+
+      res.setHeader('X-Catalog-Cache', cacheStatus);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.send(publicCatalogEtagMemo.payloadJson);
     }),
   );
 
-  // Paginated public product catalog endpoint served from static public/catalog-fallback.json (0 Appwrite reads)
+  // Paginated public product catalog endpoint served strictly from Appwrite-hydrated server cache
   app.get(
     '/api/store/products',
     asyncHandler(async (req, res) => {
@@ -1759,14 +2173,17 @@ async function startServer() {
         const awUser = await verifyAppwriteJwtIdentity(awToken);
         if (awUser?.emailVerified) customerUid = awUser.uid;
       }
+      if (isAppwriteServerConfigured() && catalogSyncedAt === 0) {
+        await syncCatalogFromAppwrite();
+      }
       const db = readStoreDb();
       const staticCatalog = readPublicCatalogSource();
       if (staticCatalog.products.length > 0 && staticCatalog.products.length >= db.products.length) {
         db.products = staticCatalog.products;
         if (staticCatalog.categories.length > 0) db.categories = staticCatalog.categories;
-        if (Object.keys(staticCatalog.settings).length > 0) {
-          db.settings = { ...db.settings, ...staticCatalog.settings };
-        }
+      }
+      if (Object.keys(staticCatalog.settings).length > 0) {
+        db.settings = { ...db.settings, ...staticCatalog.settings };
       }
       const orderOverrides = readLocalOverrides();
       const blockedIds = new Set<string>([
@@ -1809,14 +2226,21 @@ async function startServer() {
       let totalItemsCount = 0;
       for (const rawItem of rawItems) {
         const ref = String(rawItem?.id ?? rawItem?.sku ?? rawItem?.productId ?? '').trim();
+        const refLower = ref.toLowerCase();
         const qty = Math.floor(Number(rawItem?.qty));
         if (!ref || !Number.isFinite(qty) || qty < 1 || qty > 100) {
           res.status(400).json({ error: 'كمية أو معرف أحد المنتجات غير صالح' });
           return;
         }
-        const prod = db.products.find((p) => String(p.id || '') === ref || String(p.sku || '') === ref);
+        const prod =
+          db.products.find((p) => String(p.id || '').trim() === ref || String(p.sku || '').trim() === ref) ||
+          db.products.find(
+            (p) =>
+              String(p.id || '').trim().toLowerCase() === refLower ||
+              String(p.sku || '').trim().toLowerCase() === refLower,
+          );
         if (!prod) {
-          res.status(400).json({ error: 'أحد المنتجات غير متوفر في المتجر' });
+          res.status(400).json({ error: 'أحد المنتجات في السلة لم يعد متوفرًا في المتجر' });
           return;
         }
         const prodId = String(prod.id || '').trim();
@@ -1838,7 +2262,7 @@ async function startServer() {
           name: String(prod.name || ''),
           price: unitPrice,
           qty,
-          image: String(prod.image || ''),
+          image: sanitizePublicMediaUrl(prod.image),
         });
       }
 
@@ -1877,17 +2301,65 @@ async function startServer() {
 
       db.orders.unshift(cleanOrder);
       writeStoreDb(db);
+
+      let persistedToAppwrite = false;
+      if (isAppwriteServerConfigured()) {
+        try {
+          await saveAppwriteOrderFromServer(cleanOrder as unknown as Order);
+          persistedToAppwrite = true;
+        } catch (err) {
+          console.error('[orders] Failed to persist order to Appwrite:', err);
+        }
+      }
+
       res.setHeader('Cache-Control', 'no-store, private');
-      res.status(201).json({ tracking: buildPublicTracking(cleanOrder) });
+      res.status(201).json({
+        tracking: buildPublicTracking(cleanOrder),
+        persistedToAppwrite,
+      });
     }),
   );
 
   // Explicit protection: listing ALL orders requires verified Admin/Owner session on the server.
-  app.get('/api/orders', requireAdmin, (_req: AuthedRequest, res) => {
-    const db = readStoreDb();
-    res.setHeader('Cache-Control', 'no-store, private');
-    res.json({ orders: db.orders });
-  });
+  app.get(
+    '/api/orders',
+    requireAdmin,
+    asyncHandler(async (_req: AuthedRequest, res) => {
+      const db = readStoreDb();
+      let orders = Array.isArray(db.orders) ? [...db.orders] : [];
+      if (isAppwriteServerConfigured()) {
+        try {
+          const remoteOrders = await listAppwriteOrdersFromServer();
+          if (remoteOrders.length > 0) {
+            const byNo = new Map<string, Record<string, unknown>>();
+            for (const o of orders) {
+              const k = String(o.orderNo || o.id || '').trim().toUpperCase();
+              if (k) byNo.set(k, o);
+            }
+            let added = false;
+            for (const ro of remoteOrders) {
+              const k = String(ro.orderNo || ro.id || '').trim().toUpperCase();
+              if (!k) continue;
+              if (!byNo.has(k)) added = true;
+              byNo.set(k, ro as unknown as Record<string, unknown>);
+            }
+            orders = [...byNo.values()].sort(
+              (a, b) =>
+                new Date(String(b.placedAt || 0)).getTime() - new Date(String(a.placedAt || 0)).getTime(),
+            );
+            if (added) {
+              db.orders = orders;
+              writeStoreDb(db);
+            }
+          }
+        } catch (err) {
+          console.warn('[orders] Could not merge Appwrite orders, serving server store:', err);
+        }
+      }
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.json({ orders });
+    }),
+  );
 
   // Verified customer endpoint: returns ONLY orders owned by the signed-in user's verified uid.
   app.get(
@@ -1904,13 +2376,41 @@ async function startServer() {
         res.status(401).json({ error: 'جلسة المستخدم غير صالحة أو البريد غير موثّق' });
         return;
       }
+      const uid = String(awUser.uid || '').trim();
       const db = readStoreDb();
-      const mine = db.orders
-        .filter((o) => String(o.customerUid || '').trim() === awUser.uid)
-        .map((o) => ({
+      const byNo = new Map<string, Record<string, unknown>>();
+      for (const o of db.orders) {
+        if (String(o.customerUid || '').trim() !== uid) continue;
+        const no = String(o.orderNo || o.id || '').trim().toUpperCase();
+        if (!no) continue;
+        byNo.set(no, {
           ...buildPublicTracking(o),
-          customerUid: awUser.uid,
-        }));
+          id: String(o.id || no),
+          orderNo: no,
+          customerUid: uid,
+        });
+      }
+      if (isAppwriteServerConfigured()) {
+        try {
+          const remoteMine = await listAppwriteCustomerOrdersFromServer(uid);
+          for (const ro of remoteMine) {
+            if (String(ro.customerUid || '').trim() !== uid) continue;
+            const no = String(ro.orderNo || ro.id || '').trim().toUpperCase();
+            if (!no) continue;
+            byNo.set(no, {
+              ...buildPublicTracking(ro as unknown as Record<string, unknown>),
+              id: String(ro.id || no),
+              orderNo: no,
+              customerUid: uid,
+            });
+          }
+        } catch {
+          // Fall back to server store snapshot scoped strictly to uid
+        }
+      }
+      const mine = [...byNo.values()].sort(
+        (a, b) => new Date(String(b.placedAt || 0)).getTime() - new Date(String(a.placedAt || 0)).getTime(),
+      );
       res.json({ orders: mine });
     }),
   );
@@ -2012,6 +2512,11 @@ async function startServer() {
       }
       db.orders[idx] = { ...order, status: 'cancelled', updatedAt: new Date().toISOString() };
       writeStoreDb(db);
+      if (isAppwriteServerConfigured()) {
+        await updateAppwriteOrderFromServer(rawOrderNo, { status: 'cancelled' }).catch((err) => {
+          console.warn('[orders] Failed to cancel order in Appwrite:', err);
+        });
+      }
       res.json({ tracking: buildPublicTracking(db.orders[idx]) });
     }),
   );
@@ -2023,134 +2528,446 @@ async function startServer() {
   });
 
   // --- Protected Admin Routes ---
+  app.get(
+    '/api/admin/catalog',
+    requireAdmin,
+    asyncHandler(async (req: AuthedRequest, res) => {
+      res.setHeader('Cache-Control', 'no-store, private');
+      const forceRefresh = req.query?.refresh === '1' || req.query?.refresh === 'true';
+      const overrides = readLocalOverrides();
+      const trashFilter = {
+        trashedProducts: overrides.trashedProducts,
+        permanentlyExcludedIds: overrides.permanentlyExcludedIds,
+        outOfStockIds: overrides.outOfStockIds,
+      };
+      if (isAppwriteServerConfigured()) {
+        if (forceRefresh || catalogSyncedAt === 0) {
+          catalogSyncedAt = 0;
+          catalogLastErrorAt = 0;
+          await resolveActiveDatabaseId();
+          appwriteReadStats.fullCatalogScans += 1;
+          const snap = await fetchAppwriteCatalogSnapshot();
+          const db = readStoreDb();
+          if (snap.settings) {
+            db.settings = { ...db.settings, ...snap.settings };
+            const rUpd = (snap.settings as unknown as Record<string, unknown>).updatedAt;
+            if (typeof rUpd === 'string' && rUpd.trim()) {
+              catalogRemoteUpdatedAt = rUpd.trim();
+            }
+          }
+          if (snap.categories.length > 0) {
+            db.categories = (snap.categories as unknown as Array<Record<string, unknown>>).map((c) => ({
+              ...c,
+              id: String(c.id || c.key || '').trim(),
+              key: String(c.key || c.id || '').trim(),
+              parent: String(c.parent || '').trim(),
+            }));
+          }
+          if (snap.products.length > 0) {
+            db.products = deduplicateAndNormalizeProducts(
+              snap.products as unknown as Array<Record<string, unknown>>,
+              trashFilter,
+            );
+          }
+          writeStoreDb(db);
+          staticCatalogMemo = null;
+          publicCatalogEtagMemo = null;
+          catalogSyncedAt = Date.now();
+          catalogVersionCheckedAt = Date.now();
+          catalogLastSyncedIso = new Date().toISOString();
+          catalogSource = 'appwrite-live';
+          catalogLastErrorWasQuota = false;
+          res.setHeader('X-Catalog-Cache', 'full-sync');
+          res.json({
+            source: 'appwrite-live',
+            settings: db.settings,
+            categories: deduplicateCategoriesList(db.categories || []),
+            products: deduplicateAndNormalizeProducts(db.products || [], trashFilter),
+            trashedProducts: overrides.trashedProducts,
+            cacheVersion: catalogCacheVersion,
+            versionSynced: !versionSyncDirty,
+            syncedAt: catalogLastSyncedIso,
+          });
+          return;
+        }
+        // Serve warm server cache; check only 1 doc (store_settings/main.updatedAt) max once per 15s
+        const changed = await checkRemoteCatalogVersion(false);
+        const db = readStoreDb();
+        res.setHeader('X-Catalog-Cache', changed ? 'version-sync' : 'memory-hit');
+        res.json({
+          source: catalogSource,
+          settings: db.settings,
+          categories: deduplicateCategoriesList(db.categories || []),
+          products: deduplicateAndNormalizeProducts(db.products || [], trashFilter),
+          trashedProducts: overrides.trashedProducts,
+          cacheVersion: catalogCacheVersion,
+          versionSynced: !versionSyncDirty,
+          syncedAt: catalogLastSyncedIso || catalogCacheUpdatedAt,
+        });
+        return;
+      }
+      const db = readStoreDb();
+      res.json({
+        source: 'offline-fallback',
+        settings: db.settings,
+        categories: deduplicateCategoriesList(db.categories || []),
+        products: deduplicateAndNormalizeProducts(db.products || [], trashFilter),
+        trashedProducts: overrides.trashedProducts,
+        cacheVersion: catalogCacheVersion,
+        versionSynced: !versionSyncDirty,
+        syncedAt: catalogLastSyncedIso || new Date().toISOString(),
+      });
+    }),
+  );
+
   app.get('/api/admin/overview', requireAdmin, (req: AuthedRequest, res) => {
     const db = readStoreDb();
     res.setHeader('Cache-Control', 'no-store, private');
     res.json({ identity: req.authIdentity, orders: db.orders, managers: db.managers });
   });
 
-  app.post('/api/admin/cache/invalidate', requireAdmin, (req, res) => {
-    const reason = String(req.body?.reason || 'manual').trim().slice(0, 64);
-    const result = bumpCatalogCacheVersion(reason, true);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, ...result });
-  });
+  app.post(
+    '/api/admin/cache/invalidate',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const reason = String(req.body?.reason || 'manual').trim().slice(0, 64);
+      const forceResync = req.body?.forceResync !== false;
+      const result = bumpCatalogCacheVersion(reason, forceResync);
+      const syncRes = await stampCatalogVersionInAppwrite(reason, result.updatedAt);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, ...result, versionSynced: syncRes.versionSynced, syncWarning: syncRes.error || undefined });
+    }),
+  );
 
-  app.put('/api/admin/settings', requireAdmin, (req: AuthedRequest, res) => {
-    const db = readStoreDb();
-    const patch = sanitizeSettingsPatch(req.body, db.settings, req.authIdentity?.role === 'owner');
-    db.settings = { ...db.settings, ...patch, updatedAt: new Date().toISOString() };
-    writeStoreDb(db);
-    bumpCatalogCacheVersion('settings-updated', false);
-    catalogSyncedAt = Date.now();
-    res.json({ settings: db.settings, cacheVersion: catalogCacheVersion });
-  });
-
-  app.post('/api/admin/products', requireAdmin, (req, res) => {
-    const prod = sanitizeProduct(req.body);
-    if (!prod) {
-      res.status(400).json({ error: 'اسم المنتج والكود والسعر مطلوبة وبصيغة صحيحة' });
-      return;
-    }
-    const db = readStoreDb();
-    const idx = db.products.findIndex(
-      (p) => (hasId(prod.id) && p.id === prod.id) || p.sku === prod.sku,
-    );
-    const now = new Date().toISOString();
-    if (idx >= 0) {
-      db.products[idx] = { ...prod, createdAt: db.products[idx].createdAt ?? prod.createdAt ?? now };
+  app.put(
+    '/api/admin/settings',
+    requireAdmin,
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const db = readStoreDb();
+      const patch = sanitizeSettingsPatch(req.body, db.settings, req.authIdentity?.role === 'owner');
+      const nextSettings = { ...db.settings, ...patch, updatedAt: new Date().toISOString() };
+      if (isAppwriteServerConfigured()) {
+        await saveAppwriteSettingsFromServer(nextSettings as unknown as Partial<StoreSettings>);
+      }
+      db.settings = nextSettings;
       writeStoreDb(db);
-      bumpCatalogCacheVersion('product-updated', false);
+      staticCatalogMemo = null;
+      catalogSource = isAppwriteServerConfigured() ? 'appwrite-live' : 'offline-fallback';
+      catalogLastSyncedIso = nextSettings.updatedAt;
       catalogSyncedAt = Date.now();
-      res.json({ product: db.products[idx], cacheVersion: catalogCacheVersion });
-      return;
-    }
-    const created = { ...prod, createdAt: prod.createdAt || now };
-    db.products.unshift(created);
-    writeStoreDb(db);
-    bumpCatalogCacheVersion('product-added', false);
-    catalogSyncedAt = Date.now();
-    res.json({ product: created, cacheVersion: catalogCacheVersion });
-  });
+      const bumped = bumpCatalogCacheVersion('settings-updated', false);
+      const syncRes = await stampCatalogVersionInAppwrite('settings-updated', nextSettings.updatedAt);
+      res.json({
+        settings: db.settings,
+        persistedToAppwrite: isAppwriteServerConfigured(),
+        cacheVersion: bumped.version,
+        versionSynced: syncRes.versionSynced,
+        syncWarning: syncRes.error || undefined,
+      });
+    }),
+  );
 
-  app.delete('/api/admin/products/:id', requireAdmin, (req, res) => {
-    const id = req.params.id;
-    const db = readStoreDb();
-    db.products = db.products.filter((p) => p.id !== id && p.sku !== id);
-    writeStoreDb(db);
-    bumpCatalogCacheVersion('product-deleted', false);
-    catalogSyncedAt = Date.now();
-    res.json({ ok: true, cacheVersion: catalogCacheVersion });
-  });
+  app.post(
+    '/api/admin/products',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const prod = sanitizeProduct(req.body);
+      if (!prod) {
+        res.status(400).json({ error: 'اسم المنتج والكود والسعر مطلوبة وبصيغة صحيحة' });
+        return;
+      }
+      const db = readStoreDb();
+      const byIdIdx = hasId(prod.id) ? db.products.findIndex((p) => p.id === prod.id) : -1;
+      const idx = byIdIdx >= 0 ? byIdIdx : db.products.findIndex((p) => p.sku === prod.sku);
+      const existing = idx >= 0 ? db.products[idx] : null;
+      const now = new Date().toISOString();
+      const resolvedId = String(prod.id || existing?.id || prod.sku).trim();
+      const resolvedSku = String(prod.sku || existing?.sku || resolvedId).trim();
+      const resolvedOutOfStock = Boolean(prod.outOfStock);
+      const record: Record<string, unknown> = {
+        ...prod,
+        id: resolvedId,
+        sku: resolvedSku,
+        outOfStock: resolvedOutOfStock,
+        createdAt: existing ? (existing.createdAt ?? prod.createdAt ?? now) : (prod.createdAt || now),
+      };
+      if (
+        typeof prod.sortOrder === 'number' &&
+        Number.isFinite(prod.sortOrder)
+      ) {
+        record.sortOrder = Math.round(prod.sortOrder);
+      } else if (existing && typeof existing.sortOrder === 'number' && Number.isFinite(existing.sortOrder)) {
+        record.sortOrder = Math.round(existing.sortOrder);
+      }
+      if (existing) {
+        if ((!Number(prod.rating) || Number(prod.rating) <= 0) && Number(existing.rating) > 0) {
+          record.rating = Number(existing.rating);
+        }
+        if ((!Number(prod.ownerRating) || Number(prod.ownerRating) <= 0) && Number(existing.ownerRating) > 0) {
+          record.ownerRating = Number(existing.ownerRating);
+        }
+        if ((!Number(prod.reviewCount) || Number(prod.reviewCount) <= 0) && Number(existing.reviewCount) > 0) {
+          record.reviewCount = Number(existing.reviewCount);
+        }
+      }
 
-  app.post('/api/admin/categories', requireAdmin, (req, res) => {
-    const cat = sanitizeCategory(req.body);
-    if (!cat) {
-      res.status(400).json({ error: 'اسم التصنيف والمفتاح مطلوبان' });
-      return;
-    }
-    const db = readStoreDb();
-    const idx = db.categories.findIndex(
-      (c) => (hasId(cat.id) && c.id === cat.id) || c.key === cat.key,
-    );
-    if (idx >= 0) {
-      db.categories[idx] = cat;
-    } else {
-      db.categories.push(cat);
-    }
-    writeStoreDb(db);
-    bumpCatalogCacheVersion('category-updated', false);
-    catalogSyncedAt = Date.now();
-    res.json({ category: cat, cacheVersion: catalogCacheVersion });
-  });
+      const overrides = readLocalOverrides();
+      const oosSet = new Set<string>(overrides.outOfStockIds);
+      if (resolvedOutOfStock) {
+        oosSet.add(resolvedId);
+        if (resolvedSku) oosSet.add(resolvedSku);
+      } else {
+        oosSet.delete(resolvedId);
+        if (resolvedSku) oosSet.delete(resolvedSku);
+      }
+      overrides.outOfStockIds = Array.from(oosSet);
+      writeLocalOverrides(overrides);
 
-  app.delete('/api/admin/categories/:id', requireAdmin, (req, res) => {
-    const id = req.params.id;
-    const db = readStoreDb();
-    db.categories = db.categories.filter((c) => c.id !== id && c.key !== id);
-    writeStoreDb(db);
-    bumpCatalogCacheVersion('category-deleted', false);
-    catalogSyncedAt = Date.now();
-    res.json({ ok: true, cacheVersion: catalogCacheVersion });
-  });
+      let appwriteResult: { docId: string; created: boolean } | null = null;
+      if (isAppwriteServerConfigured()) {
+        appwriteResult = await upsertAppwriteProductFromServer(record as unknown as Product);
+      }
+      if (idx >= 0) {
+        db.products[idx] = record;
+      } else {
+        db.products.unshift(record);
+      }
+      writeStoreDb(db);
+      staticCatalogMemo = null;
+      catalogSource = isAppwriteServerConfigured() ? 'appwrite-live' : 'offline-fallback';
+      catalogLastSyncedIso = now;
+      catalogSyncedAt = Date.now();
+      const bumped = bumpCatalogCacheVersion(idx >= 0 ? 'product-updated' : 'product-added', false);
+      const syncRes = await stampCatalogVersionInAppwrite(idx >= 0 ? 'product-updated' : 'product-added', now);
+      res.json({
+        product: record,
+        persistedToAppwrite: isAppwriteServerConfigured(),
+        docId: appwriteResult?.docId || null,
+        cacheVersion: bumped.version,
+        versionSynced: syncRes.versionSynced,
+        syncWarning: syncRes.error || undefined,
+      });
+    }),
+  );
 
-  app.patch('/api/admin/orders/:id', requireAdmin, (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, private');
-    const id = req.params.id;
-    const patch = (req.body || {}) as { status?: string; paymentVerified?: boolean };
-    const db = readStoreDb();
-    const idx = db.orders.findIndex((o) => o.id === id || o.orderNo === id);
-    if (idx < 0) {
-      res.status(404).json({ error: 'الطلب غير موجود' });
-      return;
+  const collectProductMediaUrls = (product: Record<string, unknown> | undefined | null): string[] => {
+    if (!product || typeof product !== 'object') return [];
+    const urls: string[] = [];
+    if (typeof product.image === 'string' && product.image.trim()) urls.push(product.image.trim());
+    if (Array.isArray(product.images)) {
+      for (const item of product.images) {
+        if (typeof item === 'string' && item.trim()) urls.push(item.trim());
+      }
     }
-    if (patch.status && !['pending', 'new', 'preparing', 'shipped', 'done', 'cancelled'].includes(patch.status)) {
-      res.status(400).json({ error: 'حالة الطلب غير صالحة' });
-      return;
-    }
-    db.orders[idx] = {
-      ...db.orders[idx],
-      ...(patch.status ? { status: patch.status } : {}),
-      ...(typeof patch.paymentVerified === 'boolean' ? { paymentVerified: patch.paymentVerified } : {}),
-      updatedAt: new Date().toISOString(),
-    };
-    writeStoreDb(db);
-    res.json({ order: db.orders[idx] });
-  });
+    return Array.from(new Set(urls));
+  };
 
-  app.delete('/api/admin/orders/:id', requireOwner, (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, private');
-    const id = String(req.params.id || '').trim();
-    const db = readStoreDb();
-    const before = db.orders.length;
-    db.orders = db.orders.filter((o) => o.id !== id && o.orderNo !== id);
-    if (db.orders.length === before) {
-      res.status(404).json({ error: 'الطلب غير موجود' });
-      return;
+  const collectAllActiveMediaUrls = (
+    products: Array<Record<string, unknown>>,
+    categories: Array<Record<string, unknown>>,
+    settings: Record<string, unknown> | undefined,
+  ): string[] => {
+    const refs = new Set<string>();
+    for (const p of products) {
+      for (const u of collectProductMediaUrls(p)) refs.add(u);
     }
-    writeStoreDb(db);
-    res.json({ ok: true, id });
-  });
+    for (const c of categories) {
+      if (typeof c?.iconImage === 'string' && c.iconImage.trim()) refs.add(c.iconImage.trim());
+    }
+    if (settings && typeof settings === 'object') {
+      for (const key of ['logo', 'heroImage']) {
+        const val = settings[key];
+        if (typeof val === 'string' && val.trim()) refs.add(val.trim());
+      }
+      if (Array.isArray(settings.promoOffers)) {
+        for (const offer of settings.promoOffers) {
+          if (offer && typeof offer === 'object') {
+            const mediaUrl = (offer as Record<string, unknown>).mediaUrl;
+            if (typeof mediaUrl === 'string' && mediaUrl.trim()) refs.add(mediaUrl.trim());
+          }
+        }
+      }
+      if (settings.newYearOffer && typeof settings.newYearOffer === 'object') {
+        const bannerImage = (settings.newYearOffer as Record<string, unknown>).bannerImage;
+        if (typeof bannerImage === 'string' && bannerImage.trim()) refs.add(bannerImage.trim());
+      }
+    }
+    return Array.from(refs);
+  };
+
+  app.delete(
+    '/api/admin/products/:id',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const id = str(req.params.id, 128);
+      if (!id) {
+        res.status(400).json({ error: 'معرّف المنتج مطلوب' });
+        return;
+      }
+      const dbBefore = readStoreDb();
+      const targetProd =
+        dbBefore.products.find((p) => p.id === id) ||
+        dbBefore.products.find((p) => p.sku === id);
+      const candidateUrls = collectProductMediaUrls(targetProd);
+
+      let deletedInAppwrite = false;
+      if (isAppwriteServerConfigured()) {
+        const delRes = await deleteAppwriteProductFromServer(id);
+        deletedInAppwrite = delRes.deleted;
+      }
+      const db = readStoreDb();
+      const matchedById = db.products.some((p) => p.id === id);
+      db.products = db.products.filter((p) => (matchedById ? p.id !== id : p.sku !== id));
+      writeStoreDb(db);
+
+      let mediaCleanup: { deleted: number; skippedShared: number; failed: number } | undefined;
+      if (isAppwriteServerConfigured() && candidateUrls.length > 0) {
+        const activeRefs = collectAllActiveMediaUrls(db.products, db.categories, db.settings);
+        mediaCleanup = await cleanupUnreferencedAppwriteFiles(candidateUrls, activeRefs);
+      }
+
+      staticCatalogMemo = null;
+      catalogSource = isAppwriteServerConfigured() ? 'appwrite-live' : 'offline-fallback';
+      catalogLastSyncedIso = new Date().toISOString();
+      catalogSyncedAt = Date.now();
+      const bumped = bumpCatalogCacheVersion('product-deleted', false);
+      const syncRes = await stampCatalogVersionInAppwrite('product-deleted', catalogLastSyncedIso);
+      res.json({
+        ok: true,
+        deletedInAppwrite,
+        persistedToAppwrite: isAppwriteServerConfigured(),
+        mediaCleanup,
+        cacheVersion: bumped.version,
+        versionSynced: syncRes.versionSynced,
+        syncWarning: syncRes.error || undefined,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/admin/categories',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const cat = sanitizeCategory(req.body);
+      if (!cat) {
+        res.status(400).json({ error: 'اسم التصنيف والمفتاح مطلوبان' });
+        return;
+      }
+      if (isAppwriteServerConfigured()) {
+        await upsertAppwriteCategoryFromServer(cat as unknown as Category);
+      }
+      const db = readStoreDb();
+      const idx = db.categories.findIndex(
+        (c) => (hasId(cat.id) && c.id === cat.id) || c.key === cat.key,
+      );
+      if (idx >= 0) {
+        db.categories[idx] = cat;
+      } else {
+        db.categories.push(cat);
+      }
+      writeStoreDb(db);
+      staticCatalogMemo = null;
+      catalogSource = isAppwriteServerConfigured() ? 'appwrite-live' : 'offline-fallback';
+      catalogLastSyncedIso = new Date().toISOString();
+      catalogSyncedAt = Date.now();
+      const bumpedCat = bumpCatalogCacheVersion('category-updated', false);
+      const syncResCat = await stampCatalogVersionInAppwrite('category-updated', catalogLastSyncedIso);
+      res.json({
+        category: cat,
+        persistedToAppwrite: isAppwriteServerConfigured(),
+        cacheVersion: bumpedCat.version,
+        versionSynced: syncResCat.versionSynced,
+        syncWarning: syncResCat.error || undefined,
+      });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/categories/:id',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const id = str(req.params.id, 128);
+      if (!id) {
+        res.status(400).json({ error: 'معرّف التصنيف مطلوب' });
+        return;
+      }
+      if (isAppwriteServerConfigured()) {
+        await deleteAppwriteCategoryFromServer(id);
+      }
+      const db = readStoreDb();
+      db.categories = db.categories.filter((c) => c.id !== id && c.key !== id);
+      writeStoreDb(db);
+      staticCatalogMemo = null;
+      catalogSource = isAppwriteServerConfigured() ? 'appwrite-live' : 'offline-fallback';
+      catalogLastSyncedIso = new Date().toISOString();
+      catalogSyncedAt = Date.now();
+      const bumpedCatDel = bumpCatalogCacheVersion('category-deleted', false);
+      const syncResCatDel = await stampCatalogVersionInAppwrite('category-deleted', catalogLastSyncedIso);
+      res.json({
+        ok: true,
+        persistedToAppwrite: isAppwriteServerConfigured(),
+        cacheVersion: bumpedCatDel.version,
+        versionSynced: syncResCatDel.versionSynced,
+        syncWarning: syncResCatDel.error || undefined,
+      });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/orders/:id',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, private');
+      const id = String(req.params.id || '').trim();
+      const patch = (req.body || {}) as { status?: string; paymentVerified?: boolean };
+      const db = readStoreDb();
+      const idx = db.orders.findIndex((o) => o.id === id || o.orderNo === id);
+      if (idx < 0) {
+        res.status(404).json({ error: 'الطلب غير موجود' });
+        return;
+      }
+      if (patch.status && !['pending', 'new', 'preparing', 'shipped', 'done', 'cancelled'].includes(patch.status)) {
+        res.status(400).json({ error: 'حالة الطلب غير صالحة' });
+        return;
+      }
+      db.orders[idx] = {
+        ...db.orders[idx],
+        ...(patch.status ? { status: patch.status } : {}),
+        ...(typeof patch.paymentVerified === 'boolean' ? { paymentVerified: patch.paymentVerified } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      writeStoreDb(db);
+      if (isAppwriteServerConfigured()) {
+        await updateAppwriteOrderFromServer(id, patch).catch((err) => {
+          console.warn('[orders] Failed to update order in Appwrite:', err);
+        });
+      }
+      res.json({ order: db.orders[idx] });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/orders/:id',
+    requireOwner,
+    asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, private');
+      const id = String(req.params.id || '').trim();
+      const db = readStoreDb();
+      const before = db.orders.length;
+      db.orders = db.orders.filter((o) => o.id !== id && o.orderNo !== id);
+      if (db.orders.length === before) {
+        res.status(404).json({ error: 'الطلب غير موجود' });
+        return;
+      }
+      writeStoreDb(db);
+      if (isAppwriteServerConfigured()) {
+        await deleteAppwriteOrderFromServer(id).catch((err) => {
+          console.warn('[orders] Failed to delete order in Appwrite:', err);
+        });
+      }
+      res.json({ ok: true, id });
+    }),
+  );
 
   app.post('/api/admin/managers', requireOwner, (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
@@ -2185,14 +3002,29 @@ async function startServer() {
     res.json({ managers: db.managers });
   });
 
-  app.post('/api/admin/reset', requireOwner, (_req, res) => {
-    const current = readStoreDb();
-    const seed = loadSeedData();
-    const nextDb: StoreDb = { ...seed, orders: current.orders, managers: current.managers };
-    writeStoreDb(nextDb);
-    catalogSyncedAt = Date.now();
-    res.json({ settings: nextDb.settings, categories: nextDb.categories, products: nextDb.products });
-  });
+  app.post(
+    '/api/admin/reset',
+    requireOwner,
+    asyncHandler(async (_req, res) => {
+      const current = readStoreDb();
+      const seed = loadSeedData();
+      const nextDb: StoreDb = { ...seed, orders: current.orders, managers: current.managers };
+      writeStoreDb(nextDb);
+      staticCatalogMemo = null;
+      catalogSyncedAt = Date.now();
+      catalogLastSyncedIso = new Date().toISOString();
+      const bumped = bumpCatalogCacheVersion('admin-reset', false);
+      const syncRes = await stampCatalogVersionInAppwrite('admin-reset', catalogLastSyncedIso);
+      res.json({
+        settings: nextDb.settings,
+        categories: nextDb.categories,
+        products: nextDb.products,
+        cacheVersion: bumped.version,
+        versionSynced: syncRes.versionSynced,
+        syncWarning: syncRes.error || undefined,
+      });
+    }),
+  );
 
   // --- Promotional Media Upload (Video / Image up to 15MB) ---
   // requireAdmin runs BEFORE the 22mb parser so anonymous callers can't make us buffer 22MB.
@@ -2385,85 +3217,40 @@ async function startServer() {
       const tagPart = safeProdTag ? `${safeProdTag}-` : '';
       const localFilename = `${folder}-${tagPart}${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
 
-      if (isAppwriteServerConfigured()) {
-        try {
-          const uploaded = await uploadMediaBufferToAppwriteStorage(buffer, {
-            mime,
-            ext,
-            folder,
-            productId: rawProductId || undefined,
-            filename: localFilename,
-          });
-          // Best-effort local disk mirror alongside persistent Appwrite Storage
-          try {
-            fs.mkdirSync(PUBLIC_STORE_IMAGES_DIR, { recursive: true });
-            const publicTarget = path.resolve(PUBLIC_STORE_IMAGES_DIR, localFilename);
-            if (publicTarget.startsWith(PUBLIC_STORE_IMAGES_DIR + path.sep)) {
-              writeBufferAtomic(publicTarget, buffer);
-            }
-            for (const distDir of getExistingDistDirs()) {
-              const distImagesDir = path.resolve(distDir, 'store-images');
-              fs.mkdirSync(distImagesDir, { recursive: true });
-              const distTarget = path.resolve(distImagesDir, localFilename);
-              if (distTarget.startsWith(distImagesDir + path.sep)) {
-                writeBufferAtomic(distTarget, buffer);
-              }
-            }
-          } catch {
-            // Non-fatal: Appwrite Storage is the primary durable URL
-          }
-
-          res.json({
-            ok: true,
-            url: uploaded.viewUrl,
-            localMirrorUrl: `/store-images/${localFilename}`,
-            storageFileId: uploaded.fileId,
-            bucketId: uploaded.bucketId,
-            mediaType: 'image',
-            filename: uploaded.filename,
-            size: buffer.length,
-            source: 'appwrite-storage',
-            ...(rawProductId ? { productId: rawProductId } : {}),
-          });
-          return;
-        } catch (err) {
-          const detail = err instanceof Error ? err.message : 'تعذّر الاتصال بمساحة التخزين السحابية';
-          console.error('store-media Appwrite upload failed:', err);
-          res.status(502).json({
-            error: `فشل رفع الصورة إلى Appwrite Storage: ${detail}`,
-          });
-          return;
-        }
+      if (!isAppwriteServerConfigured()) {
+        res.status(503).json({
+          error: 'خدمة Appwrite Storage غير مهيّأة على الخادم — لا يمكن رفع الصورة حالياً',
+        });
+        return;
       }
 
       try {
-        fs.mkdirSync(PUBLIC_STORE_IMAGES_DIR, { recursive: true });
-        const publicTarget = path.resolve(PUBLIC_STORE_IMAGES_DIR, localFilename);
-        if (!publicTarget.startsWith(PUBLIC_STORE_IMAGES_DIR + path.sep)) {
-          res.status(400).json({ error: 'مسار حفظ الصورة غير صالح' });
-          return;
-        }
-        writeBufferAtomic(publicTarget, buffer);
-        for (const distDir of getExistingDistDirs()) {
-          const distImagesDir = path.resolve(distDir, 'store-images');
-          fs.mkdirSync(distImagesDir, { recursive: true });
-          const distTarget = path.resolve(distImagesDir, localFilename);
-          if (distTarget.startsWith(distImagesDir + path.sep)) {
-            writeBufferAtomic(distTarget, buffer);
-          }
-        }
+        const uploaded = await uploadMediaBufferToAppwriteStorage(buffer, {
+          mime,
+          ext,
+          folder,
+          productId: rawProductId || undefined,
+          filename: localFilename,
+        });
+
         res.json({
           ok: true,
-          url: `/store-images/${localFilename}`,
+          url: uploaded.viewUrl,
+          storageFileId: uploaded.fileId,
+          bucketId: uploaded.bucketId,
           mediaType: 'image',
-          filename: localFilename,
+          filename: uploaded.filename,
           size: buffer.length,
-          source: 'public-local',
+          reused: Boolean(uploaded.reused),
+          source: 'appwrite-storage',
           ...(rawProductId ? { productId: rawProductId } : {}),
         });
       } catch (err) {
-        console.error('store-media write failed:', err);
-        res.status(500).json({ error: 'تعذّر حفظ ملف الصورة على الخادم' });
+        const detail = err instanceof Error ? err.message : 'تعذّر الاتصال بمساحة التخزين السحابية';
+        console.error('store-media Appwrite upload failed:', err);
+        res.status(502).json({
+          error: `فشل رفع الصورة إلى Appwrite Storage: ${detail}`,
+        });
       }
     }),
   );
@@ -2696,26 +3483,6 @@ async function startServer() {
     updatedAt: string,
   ): number => {
     try {
-      const current = readPublicCatalogSource();
-      const nextSettings: Record<string, unknown> = {
-        ...(current.settings || {}),
-        paymentMethods: methods,
-        updatedAt,
-      };
-      const payload = {
-        version: 4,
-        source: 'appwrite-payment-sync',
-        staticCatalog: true,
-        exportedAt: updatedAt,
-        settings: nextSettings,
-        categories: current.categories || [],
-        products: current.products || [],
-      };
-      const jsonStr = JSON.stringify(payload, null, 2);
-      writeFileAtomic(CATALOG_FALLBACK_PATH, jsonStr);
-      for (const distDir of getExistingDistDirs()) {
-        writeFileAtomic(path.join(distDir, 'catalog-fallback.json'), jsonStr);
-      }
       const overrides = readLocalOverrides();
       overrides.paymentMethods = methods as Array<Record<string, unknown>>;
       writeLocalOverrides(overrides);
@@ -2732,6 +3499,7 @@ async function startServer() {
       // Do not fail cache update if mirror file write fails
     }
     const bumped = bumpCatalogCacheVersion('payment-methods-updated', false);
+    void stampCatalogVersionInAppwrite('payment-methods-updated', updatedAt);
     return bumped.version;
   };
 
@@ -2882,6 +3650,7 @@ async function startServer() {
     let nextCategories: Array<Record<string, unknown>> = [...(current.categories || [])];
     let nextProducts: Array<Record<string, unknown>> = [...(current.products || [])];
     let overridesChanged = false;
+    let mediaCleanup: { deleted: number; skippedShared: number; failed: number } | undefined;
     const outOfStockSet = new Set<string>(overrides.outOfStockIds);
     const permanentlyExcludedSet = new Set<string>(overrides.permanentlyExcludedIds);
     const actorName = String(req.authIdentity?.username || req.authIdentity?.email || req.authIdentity?.role || 'admin');
@@ -3053,6 +3822,15 @@ async function startServer() {
               Boolean(entry.product.outOfStock) || outOfStockSet.has(pid) || outOfStockSet.has(psku),
           });
           if (clean) {
+            if (isAppwriteServerConfigured()) {
+              try {
+                await upsertAppwriteProductFromServer(clean as unknown as Product);
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : 'فشل الاتصال بقاعدة بيانات Appwrite';
+                res.status(502).json({ error: `تعذّر استرجاع المنتج إلى قاعدة البيانات (Appwrite): ${msg}` });
+                return;
+              }
+            }
             const existsIdx = nextProducts.findIndex(
               (p) => matchesProductRef(p, String(clean.id)) || matchesProductRef(p, String(clean.sku)),
             );
@@ -3078,8 +3856,24 @@ async function startServer() {
         return;
       }
       const matchEntry = overrides.trashedProducts.find((t) => matchesProductRef(t.product, targetId));
-      const pid = String(matchEntry?.product.id || targetId).trim();
-      const psku = String(matchEntry?.product.sku || targetId).trim();
+      const matchedActive = nextProducts.find((p) => matchesProductRef(p, targetId));
+      const candidateUrls = Array.from(
+        new Set([
+          ...collectProductMediaUrls(matchEntry?.product),
+          ...collectProductMediaUrls(matchedActive),
+        ]),
+      );
+      const pid = String(matchEntry?.product.id || matchedActive?.id || targetId).trim();
+      const psku = String(matchEntry?.product.sku || matchedActive?.sku || targetId).trim();
+      if (isAppwriteServerConfigured()) {
+        try {
+          await deleteAppwriteProductFromServer(pid || psku);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'فشل الاتصال بقاعدة بيانات Appwrite';
+          res.status(502).json({ error: `تعذّر حذف المنتج نهائيًا من قاعدة البيانات (Appwrite): ${msg}` });
+          return;
+        }
+      }
       overrides.trashedProducts = overrides.trashedProducts.filter(
         (t) => !matchesProductRef(t.product, pid) && !matchesProductRef(t.product, psku),
       );
@@ -3089,6 +3883,17 @@ async function startServer() {
       nextProducts = nextProducts.filter(
         (p) => !matchesProductRef(p, pid) && !matchesProductRef(p, psku),
       );
+      if (isAppwriteServerConfigured() && candidateUrls.length > 0) {
+        const remainingActiveRefs = collectAllActiveMediaUrls(
+          [
+            ...nextProducts,
+            ...overrides.trashedProducts.map((t) => t.product),
+          ],
+          nextCategories,
+          nextSettings,
+        );
+        mediaCleanup = await cleanupUnreferencedAppwriteFiles(candidateUrls, remainingActiveRefs);
+      }
       overridesChanged = true;
     } else if (action === 'set-out-of-stock') {
       const targetId = str(req.body?.id, 128);
@@ -3112,6 +3917,11 @@ async function startServer() {
       overridesChanged = true;
       if (idx >= 0) {
         nextProducts[idx] = { ...nextProducts[idx], outOfStock: isOut };
+        if (isAppwriteServerConfigured()) {
+          await upsertAppwriteProductFromServer(nextProducts[idx] as unknown as Product).catch((err) => {
+            console.warn('[products] Failed to sync outOfStock to Appwrite:', err);
+          });
+        }
       }
     } else if (action === 'update-new-year-offer' && req.body?.newYearOffer && typeof req.body.newYearOffer === 'object') {
       const cleanOffer = sanitizeNewYearOffer(req.body.newYearOffer);
@@ -3263,21 +4073,7 @@ async function startServer() {
     }
 
     const exportedAt = new Date().toISOString();
-    const payload = {
-      version: 4,
-      source: 'auto-admin-sync',
-      staticCatalog: true,
-      exportedAt,
-      settings: nextSettings,
-      categories: nextCategories,
-      products: nextProducts,
-    };
-    const jsonStr = JSON.stringify(payload, null, 2);
     try {
-      writeFileAtomic(CATALOG_FALLBACK_PATH, jsonStr);
-      for (const distDir of getExistingDistDirs()) {
-        writeFileAtomic(path.join(distDir, 'catalog-fallback.json'), jsonStr);
-      }
       const storeDb = readStoreDb();
       storeDb.settings = nextSettings;
       storeDb.categories = nextCategories;
@@ -3285,8 +4081,8 @@ async function startServer() {
       storeDb.seededAt = exportedAt;
       writeStoreDb(storeDb);
     } catch (err) {
-      console.error('publish-catalog write failed:', err);
-      res.status(500).json({ error: 'تعذّر حفظ وتحديث ملفات الكتالوج المنشورة على الخادم' });
+      console.error('publish-catalog cache write failed:', err);
+      res.status(500).json({ error: 'تعذّر تحديث كاش الكتالوج على الخادم' });
       return;
     }
     try {
@@ -3296,10 +4092,14 @@ async function startServer() {
     }
     staticCatalogMemo = null;
     catalogSyncedAt = Date.now();
+    catalogLastSyncedIso = exportedAt;
+    catalogSource = isAppwriteServerConfigured() ? 'appwrite-live' : 'offline-fallback';
     const bumped = bumpCatalogCacheVersion(`publish-${action}`, false);
+    const syncRes = await stampCatalogVersionInAppwrite(`publish-${action}`, exportedAt);
 
     res.json({
       ok: true,
+      source: catalogSource,
       persistedToAppwrite: isAppwriteServerConfigured(),
       databaseId: APPWRITE_SERVER_CONFIG.databaseId,
       productsCount: nextProducts.length,
@@ -3310,20 +4110,195 @@ async function startServer() {
       outOfStockIds: overrides.outOfStockIds,
       permanentlyExcludedIds: overrides.permanentlyExcludedIds,
       newYearOffer: overrides.newYearOffer || nextSettings.newYearOffer || null,
+      mediaCleanup,
       exportedAt,
       cacheVersion: bumped.version,
+      versionSynced: syncRes.versionSynced,
+      syncWarning: syncRes.error || undefined,
     });
   });
 
-  // Always serve latest catalog-fallback.json cleanly (revalidate via ETag so Admin updates appear immediately)
-  app.get('/catalog-fallback.json', (_req, res, next) => {
-    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-    if (fs.existsSync(CATALOG_FALLBACK_PATH)) {
-      res.sendFile(CATALOG_FALLBACK_PATH);
-      return;
-    }
-    next();
+  // Retired static catalog fallback endpoint (kept on disk untouched; active runtime uses Appwrite via /api/store/public).
+  app.get('/catalog-fallback.json', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(410).json({ error: 'تم إيقاف الاعتماد على catalog-fallback.json في التشغيل — استخدم /api/store/public' });
   });
+
+  // Verified local media proxy: serves ONLY verified official-bucket files matching SHA-256 manifest,
+  // falls back to streaming the original public Appwrite file (NO API key, NO image transformations).
+  const ENABLE_OPTIMIZED_MEDIA_PROXY = process.env.ENABLE_OPTIMIZED_MEDIA_PROXY !== 'false';
+  const VERIFIED_MEDIA_MANIFEST_PATH = path.resolve(ROOT_DIR, 'shared', 'verifiedLocalMedia.json');
+  const MEDIA_FILE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,35}$/;
+  const ALLOWED_PROXY_IMAGE_MIMES = new Set([
+    'image/webp',
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/gif',
+    'image/avif',
+  ]);
+  interface VerifiedMediaEntry {
+    fileName: string;
+    mime: string;
+    bytes: number;
+    sha256: string;
+    v: string;
+  }
+  let verifiedMediaCache: { mtimeMs: number; bucketId: string; map: Map<string, VerifiedMediaEntry> } | null = null;
+  const loadVerifiedMediaMap = () => {
+    try {
+      const st = fs.statSync(VERIFIED_MEDIA_MANIFEST_PATH);
+      if (verifiedMediaCache && verifiedMediaCache.mtimeMs === st.mtimeMs) {
+        return verifiedMediaCache;
+      }
+      const parsed = JSON.parse(fs.readFileSync(VERIFIED_MEDIA_MANIFEST_PATH, 'utf8')) as {
+        bucketId?: string;
+        files?: Record<string, VerifiedMediaEntry>;
+      };
+      const map = new Map<string, VerifiedMediaEntry>();
+      for (const [fid, entry] of Object.entries(parsed.files || {})) {
+        if (entry && typeof entry.fileName === 'string' && typeof entry.v === 'string') {
+          map.set(fid, entry);
+        }
+      }
+      verifiedMediaCache = { mtimeMs: st.mtimeMs, bucketId: String(parsed.bucketId || ''), map };
+      return verifiedMediaCache;
+    } catch {
+      return null;
+    }
+  };
+  const findVerifiedLocalFile = (fileName: string): string | null => {
+    const safeName = path.basename(fileName);
+    if (!safeName || safeName !== fileName || safeName.includes('..')) return null;
+    const dirs = [PUBLIC_STORE_IMAGES_DIR, DIST_STORE_IMAGES_DIR, path.resolve(DIST_STORE_DIR, 'store-images')];
+    for (const dir of dirs) {
+      const candidate = path.resolve(dir, safeName);
+      if (!candidate.startsWith(path.resolve(dir) + path.sep)) continue;
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {
+        // continue checking next dir
+      }
+    }
+    return null;
+  };
+
+  app.get(
+    '/api/store/media/:bucketId/:fileId',
+    asyncHandler(async (req, res) => {
+      const rawBucket = String(req.params.bucketId || '').trim();
+      const rawFileId = String(req.params.fileId || '').trim();
+      const manifest = loadVerifiedMediaMap();
+      const manifestBucket = manifest?.bucketId ? String(manifest.bucketId).trim() : '';
+      let officialBucket = manifestBucket;
+      if (!officialBucket || rawBucket !== officialBucket) {
+        try {
+          const resolved = await resolveActiveMediaBucketId();
+          officialBucket = String(resolved.bucketId || '').trim();
+        } catch {
+          officialBucket = manifestBucket || String(APPWRITE_SERVER_CONFIG.mediaBucketId || '').trim();
+        }
+      }
+
+      if (
+        !rawBucket ||
+        !officialBucket ||
+        rawBucket !== officialBucket ||
+        rawBucket === APPWRITE_SERVER_CONFIG.backupBucketId
+      ) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(403).json({ error: 'Forbidden bucket' });
+        return;
+      }
+      if (/^ntbak_/i.test(rawFileId)) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(403).json({ error: 'Forbidden backup asset' });
+        return;
+      }
+      if (!MEDIA_FILE_ID_RE.test(rawFileId) || rawFileId.includes('..')) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(400).json({ error: 'Invalid fileId' });
+        return;
+      }
+
+      const queryVersion = typeof req.query?.v === 'string' ? req.query.v.trim() : '';
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      if (ENABLE_OPTIMIZED_MEDIA_PROXY) {
+        const entry = manifest && manifest.bucketId === officialBucket ? manifest.map.get(rawFileId) : undefined;
+        if (entry && ALLOWED_PROXY_IMAGE_MIMES.has(entry.mime)) {
+          const diskPath = findVerifiedLocalFile(entry.fileName);
+          if (diskPath) {
+            const etag = `"lm-${entry.v}"`;
+            const hashMatches = Boolean(queryVersion && queryVersion === entry.v);
+            res.setHeader('ETag', etag);
+            res.setHeader('Content-Type', entry.mime);
+            res.setHeader(
+              'Cache-Control',
+              hashMatches
+                ? 'public, max-age=2592000, immutable'
+                : 'public, max-age=86400, stale-while-revalidate=604800',
+            );
+            res.setHeader('X-Media-Source', hashMatches ? 'local-verified' : 'local-verified-reval');
+            const inm = String(req.headers['if-none-match'] || '').trim();
+            if (inm && (inm === etag || inm === `W/${etag}`)) {
+              res.status(304).end();
+              return;
+            }
+            res.sendFile(diskPath);
+            return;
+          }
+        }
+      }
+
+      // Stream original public Appwrite file (NO APPWRITE_API_KEY, NO transformations, NO immutable)
+      const upstreamUrl = `${APPWRITE_SERVER_CONFIG.endpoint}/storage/buckets/${encodeURIComponent(officialBucket)}/files/${encodeURIComponent(rawFileId)}/view?project=${encodeURIComponent(APPWRITE_SERVER_CONFIG.projectId)}`;
+      const upstreamHeaders: Record<string, string> = {};
+      const inm = String(req.headers['if-none-match'] || '').trim();
+      if (inm) upstreamHeaders['If-None-Match'] = inm;
+
+      let upstreamResp: globalThis.Response;
+      try {
+        upstreamResp = await fetch(upstreamUrl, { headers: upstreamHeaders });
+      } catch {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(502).json({ error: 'Upstream media unavailable' });
+        return;
+      }
+
+      if (upstreamResp.status === 304) {
+        res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+        res.setHeader('X-Media-Source', 'appwrite-proxy-304');
+        res.status(304).end();
+        return;
+      }
+      if (!upstreamResp.ok) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(upstreamResp.status === 404 ? 404 : 502).json({ error: 'Media not found' });
+        return;
+      }
+
+      const contentType = String(upstreamResp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!ALLOWED_PROXY_IMAGE_MIMES.has(contentType)) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(415).json({ error: 'Unsupported media type' });
+        return;
+      }
+
+      const buf = Buffer.from(await upstreamResp.arrayBuffer());
+      const upstreamEtag = upstreamResp.headers.get('etag');
+      const etag =
+        upstreamEtag ||
+        `"aw-${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)}"`;
+      res.setHeader('ETag', etag);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      res.setHeader('X-Media-Source', 'appwrite-proxy');
+      res.send(buf);
+    }),
+  );
 
   // Serve store images cleanly from public/store-images and dist folders; NEVER fall through to SPA HTML on missing files!
   const storeImageStaticOpts = { index: false, fallthrough: true };
@@ -3352,14 +4327,22 @@ async function startServer() {
     asyncHandler(async (_req, res) => {
       const now = Date.now();
       const ttl = cachedHealthCheck?.quotaHit ? 15 * 60 * 1000 : 60 * 1000;
+      const cacheStats = {
+        ...appwriteReadStats,
+        versionSyncDirty,
+        versionSyncLastError,
+        versionCheckIntervalMs: VERSION_CHECK_INTERVAL_MS,
+        catalogSyncedAt,
+        catalogVersionCheckedAt,
+      };
       if (cachedHealthCheck && now - cachedHealthCheck.ts < ttl) {
-        res.json({ ...cachedHealthCheck.data, startupBootstrap: appwriteStartupState });
+        res.json({ ...cachedHealthCheck.data, startupBootstrap: appwriteStartupState, cacheStats });
         return;
       }
       const check = await testAppwriteCloudConnection();
       const quotaHit = Array.isArray(check.errors) && check.errors.some((e) => isAppwriteQuotaMessage(String(e)));
       cachedHealthCheck = { ts: now, quotaHit, data: check as unknown as Record<string, unknown> };
-      res.json({ ...check, startupBootstrap: appwriteStartupState });
+      res.json({ ...check, startupBootstrap: appwriteStartupState, cacheStats });
     }),
   );
 
@@ -3384,7 +4367,6 @@ async function startServer() {
 
   function loadAppwriteBootstrapBackupPayload(): BackupMigrationInput | null {
     const verifiedBackupFile = path.join(ROOT_DIR, 'backups', 'firebase-backup-2026-11-30.json');
-    const catalogFallbackFile = path.join(ROOT_DIR, 'public', 'catalog-fallback.json');
 
     let backupPayload: BackupMigrationInput | null = null;
     if (fs.existsSync(verifiedBackupFile)) {
@@ -3397,24 +4379,10 @@ async function startServer() {
       backupPayload = parsed.data || parsed;
     }
 
-    let fallbackPayload: {
-      settings?: BackupMigrationInput['settings'];
-      categories?: BackupMigrationInput['categories'];
-      products?: BackupMigrationInput['products'];
-    } | null = null;
-    if (fs.existsSync(catalogFallbackFile)) {
-      fallbackPayload = JSON.parse(fs.readFileSync(catalogFallbackFile, 'utf8')) as {
-        settings?: BackupMigrationInput['settings'];
-        categories?: BackupMigrationInput['categories'];
-        products?: BackupMigrationInput['products'];
-      };
-    }
-
     const db = readStoreDb();
     const mergedProductsMap = new Map<string, NonNullable<BackupMigrationInput['products']>[number]>();
     for (const source of [
       backupPayload?.products || [],
-      fallbackPayload?.products || [],
       (db.products as unknown as BackupMigrationInput['products']) || [],
     ]) {
       for (const p of source) {
@@ -3426,7 +4394,6 @@ async function startServer() {
     const mergedCatsMap = new Map<string, NonNullable<BackupMigrationInput['categories']>[number]>();
     for (const source of [
       backupPayload?.categories || [],
-      fallbackPayload?.categories || [],
       (db.categories as unknown as BackupMigrationInput['categories']) || [],
     ]) {
       for (const c of source) {
@@ -3437,7 +4404,6 @@ async function startServer() {
 
     const mergedSettings = {
       ...(backupPayload?.settings || {}),
-      ...(fallbackPayload?.settings || {}),
       ...((db.settings as unknown as BackupMigrationInput['settings']) || {}),
     } as BackupMigrationInput['settings'];
 
@@ -3678,24 +4644,23 @@ async function startServer() {
         return next();
       }
       try {
-        const isAdminAppRequest =
-          isAdminHostRequest(req) || p === '/admin-app' || p.startsWith('/admin-app/');
-        if (isAdminAppRequest) {
-          const adminIndexPath = path.join(ROOT_DIR, 'admin', 'index.html');
-          const rawAdminHtml = fs.readFileSync(adminIndexPath, 'utf8');
-          const transformedAdmin = await vite.transformIndexHtml('/admin/index.html', rawAdminHtml);
-          res.status(200);
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
-          res.setHeader('Cache-Control', 'no-store, max-age=0');
-          res.send(transformedAdmin);
+        if (p === '/admin-app' || p.startsWith('/admin-app/')) {
+          res.redirect(302, '/admin');
           return;
         }
+        const isAdminPagePath =
+          p === '/admin' || p.startsWith('/admin/') || p === '/owner' || p.startsWith('/owner/');
         const indexPath = path.join(ROOT_DIR, 'index.html');
         const rawHtml = fs.readFileSync(indexPath, 'utf8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
-        const db = readStoreDb();
         res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8');
+        if (isAdminPagePath) {
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+          res.setHeader('Cache-Control', 'no-store, max-age=0');
+          res.send(transformed);
+          return;
+        }
+        const db = readStoreDb();
         res.send(injectRouteSeoHtml(transformed, req, db));
       } catch (err) {
         next(err);
@@ -3704,12 +4669,10 @@ async function startServer() {
 
     app.use(vite.middlewares);
   } else {
-    const storeDistDir = fs.existsSync(path.join(ROOT_DIR, 'dist-store'))
-      ? path.join(ROOT_DIR, 'dist-store')
-      : path.join(ROOT_DIR, 'dist');
+    const storeDistDir = fs.existsSync(path.join(ROOT_DIR, 'dist'))
+      ? path.join(ROOT_DIR, 'dist')
+      : path.join(ROOT_DIR, 'dist-store');
     const storeDistIndexPath = path.join(storeDistDir, 'index.html');
-    const adminDistDir = path.join(ROOT_DIR, 'dist-admin');
-    const adminDistIndexPath = path.join(adminDistDir, 'index.html');
 
     const staticOptions = {
       index: false,
@@ -3722,36 +4685,24 @@ async function startServer() {
       },
     };
 
-    // Host-based or /admin-app static asset resolution for separated Admin Dashboard build
-    if (fs.existsSync(adminDistDir)) {
-      app.use((req, res, next) => {
-        if (isAdminHostRequest(req)) {
-          express.static(adminDistDir, staticOptions)(req, res, next);
-          return;
-        }
-        next();
-      });
-      const adminAssetsDir = path.join(adminDistDir, 'assets');
-      if (fs.existsSync(adminAssetsDir)) {
-        app.use('/assets', express.static(adminAssetsDir, staticOptions));
-      }
-      app.use('/admin-app', express.static(adminDistDir, staticOptions));
-    }
-
     app.use(express.static(storeDistDir, staticOptions));
 
     app.get('*', (req, res) => {
       const p = req.path || '/';
-      const isAdminAppRequest =
-        isAdminHostRequest(req) || p === '/admin-app' || p.startsWith('/admin-app/');
-      if (isAdminAppRequest && fs.existsSync(adminDistIndexPath)) {
-        res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
-        res.setHeader('Cache-Control', 'no-store, max-age=0');
-        res.sendFile(adminDistIndexPath);
+      if (p === '/admin-app' || p.startsWith('/admin-app/')) {
+        res.redirect(302, '/admin');
         return;
       }
+      const isAdminPagePath =
+        p === '/admin' || p.startsWith('/admin/') || p === '/owner' || p.startsWith('/owner/');
       if (fs.existsSync(storeDistIndexPath)) {
+        if (isAdminPagePath) {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+          res.setHeader('Cache-Control', 'no-store, max-age=0');
+          res.sendFile(storeDistIndexPath);
+          return;
+        }
         const html = fs.readFileSync(storeDistIndexPath, 'utf8');
         const db = readStoreDb();
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -3788,7 +4739,7 @@ async function startServer() {
     try {
       const schema = await ensureAppwriteSchema();
       const envOwner = getEnvOwnerCredentials();
-      if (envOwner) {
+      if (envOwner && !readClaimedOwner()) {
         await bootstrapAppwriteOwnerAccount(envOwner).catch((err) => {
           console.warn('[appwrite] Owner bootstrap skipped:', err instanceof Error ? err.message : err);
         });
@@ -3800,28 +4751,13 @@ async function startServer() {
         .catch(() => null);
       if (existingProducts && existingProducts.total > 0) {
         // Hydrate server catalog snapshot cleanly from resolved Appwrite DB on startup
-        if (existingProducts.total >= 130) {
-          catalogSyncedAt = 0;
-          await syncCatalogFromAppwrite();
-          const syncedDb = readStoreDb();
-          if (syncedDb.products.length >= 130) {
-            const exportedAt = new Date().toISOString();
-            const mirrorPayload = {
-              version: 4,
-              source: 'appwrite-startup-sync',
-              staticCatalog: true,
-              exportedAt,
-              settings: syncedDb.settings,
-              categories: deduplicateCategoriesList(syncedDb.categories),
-              products: deduplicateAndNormalizeProducts(syncedDb.products, readLocalOverrides()),
-            };
-            const mirrorJson = JSON.stringify(mirrorPayload, null, 2);
-            writeFileAtomic(CATALOG_FALLBACK_PATH, mirrorJson);
-            for (const distDir of getExistingDistDirs()) {
-              writeFileAtomic(path.join(distDir, 'catalog-fallback.json'), mirrorJson);
-            }
-            staticCatalogMemo = null;
-          }
+        catalogSyncedAt = 0;
+        await syncCatalogFromAppwrite();
+        const syncedDb = readStoreDb();
+        if (syncedDb.products.length > 0) {
+          catalogLastSyncedIso = new Date().toISOString();
+          catalogSource = 'appwrite-live';
+          staticCatalogMemo = null;
         }
         let initialBackupId: string | null = null;
         if (isBackupEncryptionConfigured()) {

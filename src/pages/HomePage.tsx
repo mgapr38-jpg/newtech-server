@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { Link } from '../context/RouterContext';
 import { useStore } from '../context/StoreContext';
+import { getAppwriteFileViewUrl, resolveLocalMediaFallback } from '../lib/appwrite';
 import {
   ProductCard,
   SectionHeading,
@@ -55,6 +56,8 @@ export default function HomePage() {
   const { settings, products, categories, money } =
     useStore();
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [heroImgSrc, setHeroImgSrc] = useState(settings.heroImage ? getAppwriteFileViewUrl(settings.heroImage) : '');
+  const heroTriedLocalRef = useRef(false);
   const [offerImgFailed, setOfferImgFailed] = useState<Record<string, boolean>>({});
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [heroPaused, setHeroPaused] = useState(false);
@@ -81,6 +84,8 @@ export default function HomePage() {
 
   useEffect(() => {
     setHeroImgFailed(false);
+    setHeroImgSrc(settings.heroImage ? getAppwriteFileViewUrl(settings.heroImage) : '');
+    heroTriedLocalRef.current = false;
   }, [settings.heroImage]);
 
   useEffect(() => {
@@ -197,15 +202,28 @@ export default function HomePage() {
     if (currentSlide.kind === 'main') {
       return (
         <>
-          {settings.heroImage && !heroImgFailed && (
+          {heroImgSrc && !heroImgFailed && (
             <img
-              src={settings.heroImage}
+              src={heroImgSrc}
               alt={settings.storeName}
               loading="eager"
               decoding="async"
               fetchPriority="high"
               referrerPolicy="no-referrer"
-              onError={() => setHeroImgFailed(true)}
+              onError={() => {
+                if (!heroTriedLocalRef.current && settings.heroImage) {
+                  heroTriedLocalRef.current = true;
+                  void resolveLocalMediaFallback(settings.heroImage).then((localUrl) => {
+                    if (localUrl && localUrl !== heroImgSrc) {
+                      setHeroImgSrc(localUrl);
+                    } else {
+                      setHeroImgFailed(true);
+                    }
+                  });
+                  return;
+                }
+                setHeroImgFailed(true);
+              }}
               className="absolute inset-0 h-full w-full object-cover"
             />
           )}
@@ -373,7 +391,7 @@ export default function HomePage() {
       <>
         {safeMedia && !imgBroken && (
           <img
-            src={safeMedia}
+            src={getAppwriteFileViewUrl(safeMedia)}
             alt={title || badge || 'عرض خاص'}
             loading="lazy"
             decoding="async"
@@ -659,64 +677,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* Footer */}
-        <footer className="mt-10 border-t border-black/[0.06] pb-4 pt-6 md:mt-14">
-          <div className="flex flex-col items-center justify-between gap-3 text-center md:flex-row md:text-right">
-            <div className="flex items-center gap-2.5">
-              <StoreLogo
-                logo={settings.logo}
-                alt={settings.storeName}
-                className="h-9 w-9"
-                rounded="rounded-xl"
-                iconSize={17}
-                iconClassName="bg-primary text-white"
-              />
-              <div>
-                <p className="font-display text-[14px] font-extrabold text-[#1a1818]">
-                  {settings.storeName}
-                </p>
-                <p className="text-[10.5px] font-medium text-[#B4A2A0]">{settings.tagline}</p>
-              </div>
-            </div>
-
-            <div className="flex flex-col items-center gap-2 md:items-end">
-              {supportPhones.length > 0 && (
-                <div className="flex flex-wrap items-center justify-center gap-1.5 md:justify-end">
-                  {supportPhones.map((sp, idx) => (
-                    <a
-                      key={`${sp.number}-footer-${idx}`}
-                      href={telHref(sp.number)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#FBF6F5] px-2.5 py-1 text-[10.5px] font-bold text-[#7A6C6A] transition hover:bg-primary/10 hover:text-primary"
-                    >
-                      <Phone size={11} className="text-primary" />
-                      <span dir="ltr" className="tabular-nums">
-                        {sp.number}
-                      </span>
-                    </a>
-                  ))}
-                </div>
-              )}
-              <p className="text-[11px] font-medium text-[#B4A2A0]">
-                © {new Date().getFullYear()} {settings.storeName} — جميع الحقوق محفوظة
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <Link
-                  to="/privacy"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-black/[0.08] px-3 py-1.5 text-[10.5px] font-bold text-[#7A6C6A] transition hover:border-primary/30 hover:text-primary"
-                >
-                  <ShieldCheck size={12} />
-                  <span>سياسة الخصوصية والشروط</span>
-                </Link>
-              </div>
-            </div>
-          </div>
-
-          {settings.footerNote && (
-            <p className="mt-4 text-center text-[11px] font-medium text-[#9C8A88]">
-              {settings.footerNote}
-            </p>
-          )}
-        </footer>
       </div>
     </div>
   );

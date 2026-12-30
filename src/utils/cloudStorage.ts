@@ -12,8 +12,11 @@ export async function checkCloudStorageAvailability(_force = false): Promise<Clo
 
 export interface CloudMediaUploadResult {
   url: string;
+  fileId?: string;
+  bucketId?: string;
+  reused?: boolean;
   mediaType: 'image' | 'video';
-  source: 'public-local' | 'appwrite-storage' | 'inline' | 'server-fallback';
+  source: 'appwrite-storage' | 'inline' | 'server-fallback';
   warning?: string;
 }
 
@@ -24,7 +27,7 @@ export async function uploadImageForCloudStore(
     maxWidth?: number;
     quality?: number;
     productId?: string;
-    authHeaderProvider?: () => Promise<string | null>;
+    authHeaderProvider?: (forceRefresh?: boolean) => Promise<string | null>;
     onStage?: (stage: 'preparing' | 'uploading' | 'done') => void;
   },
 ): Promise<CloudMediaUploadResult> {
@@ -43,56 +46,63 @@ export async function uploadImageForCloudStore(
     throw new Error('تعذّر تجهيز الصورة للرفع');
   }
 
-  // Primary: upload through authenticated Server API -> Appwrite Storage
+  // Primary & only durable target: authenticated Server API -> Appwrite Storage
   if (options?.authHeaderProvider) {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      throw new Error('لا يوجد اتصال بالإنترنت — تعذّر رفع الصورة إلى الخادم');
-    }
-    const authHeader = await options.authHeaderProvider();
-    if (!authHeader) {
-      throw new Error('انتهت جلسة التحقق — أعد تسجيل الدخول إلى لوحة التحكم ثم أعد رفع الصورة');
+      throw new Error('لا يوجد اتصال بالإنترنت — تعذّر رفع الصورة إلى Appwrite Storage');
     }
 
-    options?.onStage?.('uploading');
-    let endpointMissing = false;
-    const resp = await fetch('/api/admin/store-media', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: authHeader,
-      },
-      body: JSON.stringify({
-        dataUrl: compressedDataUrl,
-        folder,
-        ...(options.productId ? { productId: options.productId } : {}),
-      }),
-    }).catch((err) => {
-      throw new Error(
-        err instanceof Error && err.message
-          ? `تعذّر الاتصال بخادم رفع الصور: ${err.message}`
-          : 'تعذّر الاتصال بخادم رفع الصور',
-      );
-    });
+    const doUploadRequest = async (forceRefresh: boolean) => {
+      const authHeader = await options.authHeaderProvider!(forceRefresh);
+      if (!authHeader) {
+        throw new Error('انتهت جلسة التحقق — أعد تسجيل الدخول إلى لوحة التحكم ثم أعد رفع الصورة');
+      }
+      options?.onStage?.('uploading');
+      return fetch('/api/admin/store-media', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({
+          dataUrl: compressedDataUrl,
+          folder,
+          ...(options.productId ? { productId: options.productId } : {}),
+        }),
+      }).catch((err) => {
+        throw new Error(
+          err instanceof Error && err.message
+            ? `تعذّر الاتصال بخادم رفع الصور (Appwrite): ${err.message}`
+            : 'تعذّر الاتصال بخادم رفع الصور (Appwrite)',
+        );
+      });
+    };
+
+    let resp = await doUploadRequest(false);
+    if (resp.status === 401) {
+      resp = await doUploadRequest(true);
+    }
 
     const json = (await resp.json().catch(() => null)) as {
       url?: string;
+      storageFileId?: string;
+      bucketId?: string;
+      reused?: boolean;
       error?: string;
       source?: string;
     } | null;
-    if (resp.ok && json?.url) {
+    if (resp.ok && json?.url && json.source === 'appwrite-storage') {
       options?.onStage?.('done');
       return {
         url: json.url,
+        fileId: json.storageFileId,
+        bucketId: json.bucketId,
+        reused: Boolean(json.reused),
         mediaType: 'image',
-        source: json.source === 'appwrite-storage' ? 'appwrite-storage' : 'public-local',
+        source: 'appwrite-storage',
       };
     }
-    if (resp.status === 404) {
-      endpointMissing = true;
-    }
-    if (!endpointMissing) {
-      throw new Error(json?.error || `فشل رفع الصورة على الخادم (${resp.status})`);
-    }
+    throw new Error(json?.error || `فشل رفع الصورة إلى Appwrite Storage (${resp.status})`);
   }
 
   if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -100,17 +110,22 @@ export async function uploadImageForCloudStore(
       options?.onStage?.('uploading');
       const uploaded = await uploadFileToAppwriteStorage(file, folder);
       options?.onStage?.('done');
-      return { url: uploaded.url, mediaType: 'image', source: 'appwrite-storage' };
+      return {
+        url: uploaded.url,
+        fileId: uploaded.fileId,
+        mediaType: 'image',
+        source: 'appwrite-storage',
+      };
     } catch (err) {
       throw new Error(
         err instanceof Error && err.message
-          ? `تعذّر رفع الصورة: ${err.message}`
-          : 'تعذّر رفع الصورة إلى مساحة التخزين',
+          ? `تعذّر رفع الصورة إلى Appwrite Storage: ${err.message}`
+          : 'تعذّر رفع الصورة إلى Appwrite Storage',
       );
     }
   }
 
-  throw new Error('لا يوجد اتصال بالإنترنت لتنفيذ الرفع السحابي');
+  throw new Error('لا يوجد اتصال بالإنترنت لتنفيذ الرفع إلى Appwrite Storage');
 }
 
 export async function uploadVideoForCloudStore(

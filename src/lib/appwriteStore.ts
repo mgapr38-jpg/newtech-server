@@ -199,6 +199,16 @@ export function subscribeAppwriteCatalog(handlers: {
     bc = null;
   }
 
+  const onSameTabInvalidation = (ev: Event) => {
+    const detail = (ev as CustomEvent<SyncBroadcastMessage>).detail;
+    triggerSync(detail?.topic, {
+      invalidated: detail?.invalidated ?? true,
+      reason: detail?.reason,
+      version: detail?.version,
+    });
+  };
+  window.addEventListener('newtech:catalog-invalidated', onSameTabInvalidation);
+
   const checkRemoteVersionAndSync = async (force = false) => {
     if (disposed) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -255,6 +265,7 @@ export function subscribeAppwriteCatalog(handlers: {
     window.clearInterval(timerId);
     window.removeEventListener('focus', onVisibilityOrFocus);
     window.removeEventListener('online', onVisibilityOrFocus);
+    window.removeEventListener('newtech:catalog-invalidated', onSameTabInvalidation);
     document.removeEventListener('visibilitychange', onVisibilityOrFocus);
     if (bc) {
       try {
@@ -375,6 +386,7 @@ export async function loginAppwriteAdminCredentials(
     throw new Error('أدخل البريد الإلكتروني أو اسم المستخدم وكلمة المرور');
   }
 
+  clearCachedAppwriteJWT();
   await clearStaleAppwriteSession();
 
   try {
@@ -399,13 +411,47 @@ export async function loginAppwriteAdminCredentials(
   return resolved.adminSession;
 }
 
+const APPWRITE_JWT_CACHE_TTL_MS = 10 * 60 * 1000; // 10m (Appwrite JWT expires at 15m)
+let cachedAppwriteJwt: { token: string; expiresAt: number } | null = null;
+let inFlightJwtPromise: Promise<string> | null = null;
+
+export function clearCachedAppwriteJWT(): void {
+  cachedAppwriteJwt = null;
+  inFlightJwtPromise = null;
+}
+
 export async function logoutAppwriteSession(): Promise<void> {
+  clearCachedAppwriteJWT();
   await appwriteAccount.deleteSession('current').catch(() => {});
 }
 
-export async function createAppwriteJWT(): Promise<string> {
-  const jwt = await appwriteAccount.createJWT();
-  return jwt.jwt;
+export async function createAppwriteJWT(forceRefresh = false): Promise<string> {
+  const now = Date.now();
+  if (!forceRefresh && cachedAppwriteJwt && cachedAppwriteJwt.expiresAt > now) {
+    return cachedAppwriteJwt.token;
+  }
+  if (!forceRefresh && inFlightJwtPromise) {
+    return inFlightJwtPromise;
+  }
+  inFlightJwtPromise = (async () => {
+    try {
+      const jwt = await appwriteAccount.createJWT();
+      if (!jwt?.jwt) {
+        throw new Error('لم يُرجِع Appwrite رمز تحقق صالح (JWT)');
+      }
+      cachedAppwriteJwt = {
+        token: jwt.jwt,
+        expiresAt: Date.now() + APPWRITE_JWT_CACHE_TTL_MS,
+      };
+      return jwt.jwt;
+    } catch (err) {
+      cachedAppwriteJwt = null;
+      throw err;
+    } finally {
+      inFlightJwtPromise = null;
+    }
+  })();
+  return inFlightJwtPromise;
 }
 
 async function upsertDoc(
@@ -642,6 +688,11 @@ export async function fetchAppwriteAdminOverview(): Promise<{
   };
 }
 
+export async function fetchAppwriteOrdersOnly(): Promise<Order[]> {
+  const orderDocs = await listAllDocuments(APPWRITE_COLLECTIONS.orders, [Query.orderDesc('placedAt')]);
+  return orderDocs.map(deserializeOrderFromAppwrite);
+}
+
 export async function fetchAppwriteCustomerOrders(uid: string): Promise<Order[]> {
   const safeUid = String(uid || '').trim();
   if (!safeUid) return [];
@@ -649,7 +700,9 @@ export async function fetchAppwriteCustomerOrders(uid: string): Promise<Order[]>
     Query.equal('customerUid', safeUid),
     Query.orderDesc('placedAt'),
   ]);
-  return docs.map(deserializeOrderFromAppwrite);
+  return docs
+    .map(deserializeOrderFromAppwrite)
+    .filter((o) => String(o.customerUid || '').trim() === safeUid);
 }
 
 export async function saveAppwriteCustomerProfile(

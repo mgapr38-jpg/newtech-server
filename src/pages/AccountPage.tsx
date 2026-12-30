@@ -947,6 +947,15 @@ export default function AccountPage() {
         </div>
           </>
         )}
+        <div className="mt-6 flex justify-center">
+          <Link
+            to="/admin"
+            className="inline-flex items-center gap-2 rounded-2xl border border-black/[0.08] bg-white px-4 py-2.5 text-[12.5px] font-bold text-[#5B5150] shadow-sm transition hover:border-primary/30 hover:text-primary"
+          >
+            <ShieldCheck size={15} />
+            <span>لوحة التحكم (الإدارة)</span>
+          </Link>
+        </div>
       </div>
     </div>
   );

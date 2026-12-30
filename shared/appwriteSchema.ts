@@ -8,6 +8,7 @@ import type {
   Product,
   StoreSettings,
 } from '../src/types';
+import { sanitizeFooterConfig } from './footerConfig';
 
 export const APPWRITE_COLLECTIONS = {
   settings: 'store_settings',
@@ -51,6 +52,21 @@ export function toCaseSafeAppwriteId(raw: string, fallbackPrefix = 'doc'): strin
   return `${lower.slice(0, 29)}-${fnv1aHex6(s || lower)}`;
 }
 
+export function extractAppwriteFileRef(url: string): { bucketId: string; fileId: string } | null {
+  const input = String(url || '').trim();
+  if (!input || !input.includes('/storage/buckets/')) return null;
+  const m = input.match(/\/storage\/buckets\/([^/?#]+)\/files\/([^/?#]+)\/(?:view|preview|download)/i);
+  if (!m || !m[1] || !m[2]) return null;
+  try {
+    return {
+      bucketId: decodeURIComponent(m[1]),
+      fileId: decodeURIComponent(m[2]),
+    };
+  } catch {
+    return { bucketId: m[1], fileId: m[2] };
+  }
+}
+
 export function usernameToAppwriteAdminEmail(input: string): string {
   const trimmed = String(input || '').trim();
   if (!trimmed) return '';
@@ -72,7 +88,7 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
 }
 
 export function serializeSettingsForAppwrite(settings: Partial<StoreSettings>): Record<string, unknown> {
-  return {
+  const payload: Record<string, unknown> = {
     storeName: String(settings.storeName || 'New Tech').slice(0, 120),
     tagline: String(settings.tagline || '').slice(0, 200),
     logo: String(settings.logo || '').slice(0, 500000),
@@ -122,10 +138,19 @@ export function serializeSettingsForAppwrite(settings: Partial<StoreSettings>): 
     promoOffersJson: JSON.stringify(Array.isArray(settings.promoOffers) ? settings.promoOffers : []),
     updatedAt: String(settings.updatedAt || new Date().toISOString()).slice(0, 64),
   };
+  if (settings.footerConfig && typeof settings.footerConfig === 'object') {
+    const encoded = JSON.stringify(sanitizeFooterConfig(settings.footerConfig, settings));
+    if (encoded.length <= 50000) {
+      payload.footerConfigJson = encoded;
+    } else {
+      throw new Error('حجم إعدادات التذييل أكبر من الحد المسموح به (50KB)');
+    }
+  }
+  return payload;
 }
 
 export function deserializeSettingsFromAppwrite(doc: Record<string, unknown>): Partial<StoreSettings> {
-  return {
+  const result: Partial<StoreSettings> = {
     storeName: String(doc.storeName || 'New Tech'),
     tagline: String(doc.tagline || ''),
     logo: String(doc.logo || ''),
@@ -175,6 +200,11 @@ export function deserializeSettingsFromAppwrite(doc: Record<string, unknown>): P
     promoOffers: safeJsonParse(doc.promoOffersJson, []),
     updatedAt: String(doc.updatedAt || ''),
   };
+  const parsedFooter = safeJsonParse<unknown>(doc.footerConfigJson, null);
+  if (parsedFooter && typeof parsedFooter === 'object' && !Array.isArray(parsedFooter)) {
+    result.footerConfig = sanitizeFooterConfig(parsedFooter, result);
+  }
+  return result;
 }
 
 export function serializeCategoryForAppwrite(cat: Category): Record<string, unknown> {
@@ -229,6 +259,7 @@ export function serializeProductForAppwrite(product: Product): Record<string, un
     image: String(product.image || images[0] || '').slice(0, 500000),
     imagesJson: JSON.stringify(images),
     credit: String(product.credit || 'New Tech').slice(0, 120),
+    outOfStock: Boolean(product.outOfStock),
     createdAt: String(product.createdAt || new Date().toISOString()).slice(0, 64),
   };
   if (typeof product.sortOrder === 'number' && Number.isFinite(product.sortOrder)) {
@@ -266,6 +297,7 @@ export function deserializeProductFromAppwrite(doc: Record<string, unknown>): Pr
     image,
     images: images.length ? images : image ? [image] : [],
     credit: String(doc.credit || 'New Tech'),
+    outOfStock: Boolean(doc.outOfStock),
     sortOrder: parsedSortOrder,
     createdAt: String(doc.createdAt || doc.$createdAt || ''),
   };

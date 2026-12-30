@@ -72,6 +72,25 @@ export default defineConfig({
             handler: 'NetworkOnly',
           },
           {
+            urlPattern: ({ url }) =>
+              url.pathname.startsWith('/api/store/media/') && Boolean(url.searchParams.get('v')),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'store-verified-media-immutable-v1',
+              expiration: { maxEntries: 300, maxAgeSeconds: 60 * 60 * 24 * 30 },
+              cacheableResponse: { statuses: [200] },
+            },
+          },
+          {
+            urlPattern: ({ url }) => url.pathname.startsWith('/api/store/media/'),
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'store-media-revalidate-v1',
+              expiration: { maxEntries: 300, maxAgeSeconds: 60 * 60 * 24 * 7 },
+              cacheableResponse: { statuses: [200] },
+            },
+          },
+          {
             urlPattern: ({ url }) => url.pathname.startsWith('/api/store/'),
             handler: 'NetworkFirst',
             options: {
@@ -103,10 +122,10 @@ export default defineConfig({
           },
           {
             urlPattern: /^https:\/\/fra\.cloud\.appwrite\.io\/v1\/storage\/buckets\/.*\/files\/.*\/view/i,
-            handler: 'CacheFirst',
+            handler: 'StaleWhileRevalidate',
             options: {
-              cacheName: 'appwrite-media-cache',
-              expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 30 },
+              cacheName: 'appwrite-media-revalidate-v1',
+              expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 7 },
               cacheableResponse: { statuses: [0, 200] },
             },
           },

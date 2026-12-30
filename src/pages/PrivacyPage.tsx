@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { ArrowRight, Lock, Mail, Phone, ShieldCheck } from 'lucide-react';
 import { Link } from '../context/RouterContext';
 import { useStore } from '../context/StoreContext';
+import { DEFAULT_FOOTER_LINK_CONTENTS, resolveFooterConfig } from '../../shared/footerConfig';
 import { useSeo } from '../utils/seo';
 
 export default function PrivacyPage() {
@@ -9,9 +10,27 @@ export default function PrivacyPage() {
   const supportPhone = settings.supportPhones?.[0]?.number || settings.phone;
   const storeName = settings.storeName || 'New Tech';
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const scrollToHash = () => {
+      const id = window.location.hash.replace(/^#/, '');
+      if (!id) return;
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    };
+    const timer = window.setTimeout(scrollToHash, 80);
+    window.addEventListener('hashchange', scrollToHash);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('hashchange', scrollToHash);
+    };
+  }, []);
+
   useSeo({
     title: `سياسة الخصوصية والشروط | ${storeName} - نيو تيك`,
-    description: `اطلع على سياسة الخصوصية وشروط الاستخدام والضمان وإلغاء الطلبات في متجر ${storeName} (نيو تيك) لتجهيزات الصوت.`,
+    description: `اطلع على سياسة الخصوصية وشروط الاستخدام والشحن والاستبدال والضمان في متجر ${storeName} (نيو تيك) لتجهيزات الصوت.`,
     canonicalPath: '/privacy',
     jsonLd: {
       '@context': 'https://schema.org',
@@ -20,6 +39,55 @@ export default function PrivacyPage() {
       inLanguage: 'ar',
     },
   });
+
+  const footerConfig = useMemo(
+    () => resolveFooterConfig(settings.footerConfig, settings),
+    [settings],
+  );
+
+  const policySections = useMemo(() => {
+    const coreDefs: Array<{
+      id: 'privacy' | 'shipping' | 'returns' | 'terms';
+      defaultTitle: string;
+    }> = [
+      { id: 'privacy', defaultTitle: 'سياسة الخصوصية' },
+      { id: 'shipping', defaultTitle: 'سياسة الشحن والتوصيل' },
+      { id: 'returns', defaultTitle: 'سياسة الاستبدال والاسترجاع' },
+      { id: 'terms', defaultTitle: 'الشروط والأحكام' },
+    ];
+
+    const usedIds = new Set<string>();
+    const sections: Array<{ id: string; title: string; text: string }> = coreDefs.map((def) => {
+      const matched = footerConfig.importantLinks.find(
+        (l) => l.id === def.id || l.to.endsWith(`#${def.id}`),
+      );
+      usedIds.add(def.id);
+      if (matched) usedIds.add(matched.id);
+      const rawText = (matched?.content || '').trim() || DEFAULT_FOOTER_LINK_CONTENTS[def.id];
+      return {
+        id: def.id,
+        title: (matched?.label || '').trim() || def.defaultTitle,
+        text: rawText.replace(/\{storeName\}/g, storeName).replace(/\{store\}/g, storeName),
+      };
+    });
+
+    for (const item of footerConfig.importantLinks) {
+      if (!item.enabled || usedIds.has(item.id)) continue;
+      const hashMatch = /^\/(?:privacy|terms)#([a-zA-Z0-9_-]+)$/.exec(item.to.trim());
+      const content = (item.content || '').trim();
+      if (!hashMatch && !content) continue;
+      const secId = hashMatch ? hashMatch[1] : item.id;
+      if (usedIds.has(secId) || !content) continue;
+      usedIds.add(secId);
+      sections.push({
+        id: secId,
+        title: item.label.trim() || 'معلومة',
+        text: content.replace(/\{storeName\}/g, storeName).replace(/\{store\}/g, storeName),
+      });
+    }
+
+    return sections;
+  }, [footerConfig.importantLinks, storeName]);
 
   return (
     <div className="warm-wash min-h-[calc(100dvh-4rem)]">
@@ -50,55 +118,26 @@ export default function PrivacyPage() {
           </div>
 
           <div className="mt-6 space-y-6 text-[13.5px] font-medium leading-relaxed text-[#5B5150]">
-            <section>
-              <h2 className="font-display text-base font-extrabold text-[#1a1818]">
-                1. البيانات التي نجمعها
-              </h2>
-              <p className="mt-1.5">
-                عند إتمام طلب أو إنشاء حساب عميل في متجر {settings.storeName}، نجمع فقط البيانات
-                اللازمة لتجهيز الطلب وتوصيله ومتابعة حالته، وتشمل: الاسم الكامل، رقم الهاتف،
-                المدينة وعنوان التوصيل.
-              </p>
-            </section>
-
-            <section>
-              <h2 className="font-display text-base font-extrabold text-[#1a1818]">
-                2. كيفية استخدام البيانات وحمايتها
-              </h2>
-              <ul className="mt-2 list-disc space-y-1.5 pr-5">
-                <li>تأكيد الطلبات وتحديث حالة الشحن والتوصيل وخدمة ما بعد البيع.</li>
-                <li>حفظ سلة التسوق وقائمة المفضلة وتسهيل تتبع الطلبات عبر معرف الطلب.</li>
-                <li>تخزين البيانات عبر قنوات مشفرة وآمنة دون بيع أو مشاركة بيانات العملاء مع أي أطراف تسويقية خارجية.</li>
-              </ul>
-            </section>
-
-            <section>
-              <h2 className="font-display text-base font-extrabold text-[#1a1818]">
-                3. إلغاء الطلبات وحذف البيانات
-              </h2>
-              <p className="mt-1.5">
-                يمكن للعميل إلغاء أي طلب جديد أو قيد التحضير أو حذف سجل الطلب مباشرة من صفحة{' '}
-                <Link to="/orders" className="font-bold text-primary hover:underline">
-                  طلباتي
-                </Link>{' '}
-                أو صفحة{' '}
-                <Link to="/account" className="font-bold text-primary hover:underline">
-                  حسابي
-                </Link>
-                ، كما يمكنك طلب مسح بياناتك المحفوظة في أي وقت.
-              </p>
-            </section>
-
-            <section>
-              <h2 className="font-display text-base font-extrabold text-[#1a1818]">
-                4. شروط الاستخدام والضمان
-              </h2>
-              <p className="mt-1.5">
-                جميع الأسعار المعروضة بالمتجر تشمل تفاصيل المنتج ومواصفاته المعلنة، وتخضع منتجات{' '}
-                {settings.storeName} لسياسة الضمان والاستبدال الموضحة في الصفحة الرئيسية وفقًا لفاتورة
-                الشراء.
-              </p>
-            </section>
+            {policySections.map((sec, idx) => (
+              <section key={sec.id} id={sec.id} className="scroll-mt-24">
+                <h2 className="font-display text-base font-extrabold text-[#1a1818]">
+                  {idx + 1}. {sec.title}
+                </h2>
+                <p className="mt-2 whitespace-pre-line">{sec.text}</p>
+                {sec.id === 'returns' && (
+                  <p className="mt-2 text-[12.5px]">
+                    روابط سريعة:{' '}
+                    <Link to="/orders" className="font-bold text-primary hover:underline">
+                      طلباتي
+                    </Link>
+                    {' · '}
+                    <Link to="/account" className="font-bold text-primary hover:underline">
+                      حسابي
+                    </Link>
+                  </p>
+                )}
+              </section>
+            ))}
 
             <section className="rounded-2xl border border-black/[0.06] bg-[#FBF6F5] p-4">
               <h2 className="font-display flex items-center gap-2 text-sm font-extrabold text-[#1a1818]">

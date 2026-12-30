@@ -1,3 +1,5 @@
+import type { FooterConfig } from '../shared/footerConfig';
+
 export interface ServiceItem {
   icon: string;
   title: string;
@@ -82,6 +84,7 @@ export interface StoreSettings {
   promoPopupCtaLink?: string;
   promoOffers?: PromoOfferSlide[];
   newYearOffer?: NewYearOfferConfig;
+  footerConfig?: FooterConfig;
   updatedAt?: string;
 }
 

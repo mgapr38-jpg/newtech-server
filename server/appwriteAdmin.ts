@@ -20,8 +20,10 @@ import { InputFile } from 'node-appwrite/file';
 import {
   APPWRITE_COLLECTIONS,
   deserializeCategoryFromAppwrite,
+  deserializeOrderFromAppwrite,
   deserializeProductFromAppwrite,
   deserializeSettingsFromAppwrite,
+  extractAppwriteFileRef,
   serializeAdminUserForAppwrite,
   serializeCategoryForAppwrite,
   serializeManagerEmailForAppwrite,
@@ -472,6 +474,7 @@ const COLLECTION_SPECS: CollectionSpec[] = [
       { type: 'string', key: 'promoPopupCtaLabel', size: 80 },
       { type: 'string', key: 'promoPopupCtaLink', size: 400 },
       { type: 'string', key: 'promoOffersJson', size: 150000 },
+      { type: 'string', key: 'footerConfigJson', size: 50000 },
       { type: 'string', key: 'updatedAt', size: 64 },
     ],
   },
@@ -523,6 +526,7 @@ const COLLECTION_SPECS: CollectionSpec[] = [
       { type: 'string', key: 'image', size: 500000 },
       { type: 'string', key: 'imagesJson', size: 250000 },
       { type: 'string', key: 'credit', size: 120 },
+      { type: 'boolean', key: 'outOfStock' },
       { type: 'integer', key: 'sortOrder' },
       { type: 'string', key: 'createdAt', size: 64 },
     ],
@@ -803,11 +807,6 @@ export async function ensureAppwriteSchema(): Promise<{
       await databases.createCollection(dbId, spec.id, spec.name, spec.permissions, spec.documentSecurity, true);
     }
 
-    if (collectionExisted) {
-      collectionsEnsured.push(spec.id);
-      continue;
-    }
-
     const newlyCreatedKeys: string[] = [...processingAttrs];
     for (const attr of spec.attributes) {
       if (existingAttrs.has(attr.key)) continue;
@@ -832,6 +831,10 @@ export async function ensureAppwriteSchema(): Promise<{
       await databases
         .createIndex(dbId, spec.id, idx.key, idx.type, idx.attributes, idx.orders)
         .catch(() => {});
+    }
+    if (collectionExisted && newlyCreatedKeys.length === 0) {
+      collectionsEnsured.push(spec.id);
+      continue;
     }
     collectionsEnsured.push(spec.id);
   }
@@ -1206,8 +1209,14 @@ export async function verifyAppwriteJwtIdentity(jwt: string): Promise<{
       }
     }
 
+    if (!role) {
+      console.warn('[auth] Verified Appwrite user lacks active admin role:', { uid: user.$id, hasEmail: Boolean(emailLower) });
+    }
     return { uid: user.$id, email: emailLower, emailVerified, role };
-  } catch {
+  } catch (err) {
+    const code = typeof err === 'object' && err !== null && 'code' in err ? (err as { code?: unknown }).code : undefined;
+    const type = typeof err === 'object' && err !== null && 'type' in err ? (err as { type?: unknown }).type : undefined;
+    console.warn('[auth] Appwrite JWT verification failed:', { code, type });
     return null;
   }
 }
@@ -1318,6 +1327,8 @@ export async function fetchAppwriteCatalogSnapshot(): Promise<{
   return { settings, categories, products };
 }
 
+const uploadedMediaHashCache = new Map<string, { fileId: string; bucketId: string; viewUrl: string; filename: string }>();
+
 export async function uploadMediaBufferToAppwriteStorage(
   buffer: Buffer,
   options: {
@@ -1327,12 +1338,23 @@ export async function uploadMediaBufferToAppwriteStorage(
     productId?: string;
     filename?: string;
   },
-): Promise<{ fileId: string; bucketId: string; viewUrl: string; filename: string }> {
+): Promise<{ fileId: string; bucketId: string; viewUrl: string; filename: string; reused?: boolean }> {
   if (!isAppwriteServerConfigured()) {
     throw new Error('إعدادات Appwrite Server غير مكتملة لرفع الصور إلى التخزين السحابي');
   }
   const { bucketId } = await resolveActiveMediaBucketId();
   const { storage } = createAppwriteServerServices();
+  const fullHash = crypto.createHash('sha256').update(buffer).digest('hex');
+  const cacheKey = `${bucketId}:${fullHash}`;
+  const cached = uploadedMediaHashCache.get(cacheKey);
+  if (cached) {
+    const exists = await storage.getFile(cached.bucketId, cached.fileId).catch(() => null);
+    if (exists?.$id) {
+      return { ...cached, reused: true };
+    }
+    uploadedMediaHashCache.delete(cacheKey);
+  }
+
   const safeFolder = String(options.folder || 'products')
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '')
@@ -1341,9 +1363,10 @@ export async function uploadMediaBufferToAppwriteStorage(
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 12);
-  const hashPart = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 8);
-  const rawFileId = `${safeFolder}-${tag ? `${tag}-` : ''}${Date.now().toString(36)}-${hashPart}`;
+    .slice(0, 10);
+  const hashPart = fullHash.slice(0, 12);
+  // Deterministic content-hash fileId prevents duplicate uploads on retries
+  const rawFileId = `${safeFolder}-${tag ? `${tag}-` : ''}${hashPart}`;
   const fileId = toSafeAppwriteId(rawFileId, safeFolder);
   const filename = options.filename || `${rawFileId}.${options.ext || 'jpg'}`;
   const permissions = [
@@ -1352,6 +1375,15 @@ export async function uploadMediaBufferToAppwriteStorage(
     Permission.delete(Role.team('admins')),
   ];
 
+  const viewUrl = `${APPWRITE_SERVER_CONFIG.endpoint}/storage/buckets/${bucketId}/files/${fileId}/view?project=${encodeURIComponent(APPWRITE_SERVER_CONFIG.projectId)}`;
+
+  const existingFile = await storage.getFile(bucketId, fileId).catch(() => null);
+  if (existingFile?.$id) {
+    const result = { fileId: existingFile.$id, bucketId, viewUrl, filename: existingFile.name || filename };
+    uploadedMediaHashCache.set(cacheKey, result);
+    return { ...result, reused: true };
+  }
+
   await storage.createFile({
     bucketId,
     fileId,
@@ -1359,8 +1391,9 @@ export async function uploadMediaBufferToAppwriteStorage(
     permissions,
   });
 
-  const viewUrl = `${APPWRITE_SERVER_CONFIG.endpoint}/storage/buckets/${bucketId}/files/${fileId}/view?project=${encodeURIComponent(APPWRITE_SERVER_CONFIG.projectId)}`;
-  return { fileId, bucketId, viewUrl, filename };
+  const result = { fileId, bucketId, viewUrl, filename };
+  uploadedMediaHashCache.set(cacheKey, result);
+  return { ...result, reused: false };
 }
 
 async function resolveExistingDocId(
@@ -1391,11 +1424,54 @@ async function resolveExistingDocId(
   return null;
 }
 
+let outOfStockAttrEnsured = false;
+let outOfStockAttrPromise: Promise<boolean> | null = null;
+
+export async function ensureProductOutOfStockAttribute(): Promise<boolean> {
+  if (outOfStockAttrEnsured) return true;
+  if (!isAppwriteServerConfigured()) return false;
+  if (outOfStockAttrPromise) return outOfStockAttrPromise;
+
+  outOfStockAttrPromise = (async () => {
+    try {
+      await resolveActiveDatabaseId();
+      const { databases } = createAppwriteServerServices();
+      const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+      const col = await databases.getCollection(dbId, APPWRITE_COLLECTIONS.products);
+      const attrs = (col.attributes || []) as Array<{ key?: string; status?: string }>;
+      const existing = attrs.find((a) => a?.key === 'outOfStock');
+      if (existing) {
+        if (existing.status === 'available') {
+          outOfStockAttrEnsured = true;
+          return true;
+        }
+        await waitForAttributeAvailable(databases, dbId, APPWRITE_COLLECTIONS.products, 'outOfStock');
+        outOfStockAttrEnsured = true;
+        return true;
+      }
+      await databases.createBooleanAttribute(dbId, APPWRITE_COLLECTIONS.products, 'outOfStock', false);
+      await waitForAttributeAvailable(databases, dbId, APPWRITE_COLLECTIONS.products, 'outOfStock');
+      outOfStockAttrEnsured = true;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      outOfStockAttrPromise = null;
+    }
+  })();
+
+  return outOfStockAttrPromise;
+}
+
 export async function upsertAppwriteProductFromServer(product: Product): Promise<{ docId: string; created: boolean }> {
   await resolveActiveDatabaseId();
+  const hasOutOfStockAttr = await ensureProductOutOfStockAttribute().catch(() => false);
   const { databases } = createAppwriteServerServices();
   const dbId = APPWRITE_SERVER_CONFIG.databaseId;
   const serialized = serializeProductForAppwrite(product);
+  if (!hasOutOfStockAttr) {
+    delete serialized.outOfStock;
+  }
   const pid = String(product.id || product.sku || '').trim();
   const psku = String(product.sku || product.id || '').trim();
   const caseSafeId = toCaseSafeAppwriteId(pid || psku, 'prod');
@@ -1410,12 +1486,84 @@ export async function upsertAppwriteProductFromServer(product: Product): Promise
     [caseSafeId, legacySafeId],
   );
 
-  if (existingId) {
-    await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.products, existingId, serialized);
-    return { docId: existingId, created: false };
+  const writeDoc = async (payload: Record<string, unknown>) => {
+    if (existingId) {
+      await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.products, existingId, payload);
+      return { docId: existingId, created: false };
+    }
+    await databases.createDocument(dbId, APPWRITE_COLLECTIONS.products, caseSafeId, payload);
+    return { docId: caseSafeId, created: true };
+  };
+
+  try {
+    return await writeDoc(serialized);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if ('outOfStock' in serialized && /outOfStock|unknown attribute|attribute/i.test(msg)) {
+      const fallbackPayload = { ...serialized };
+      delete fallbackPayload.outOfStock;
+      outOfStockAttrEnsured = false;
+      return await writeDoc(fallbackPayload);
+    }
+    throw err;
   }
-  await databases.createDocument(dbId, APPWRITE_COLLECTIONS.products, caseSafeId, serialized);
-  return { docId: caseSafeId, created: true };
+}
+
+export async function deleteAppwriteProductFromServer(idOrSku: string): Promise<{ deleted: boolean; docId: string | null }> {
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const clean = String(idOrSku || '').trim();
+  if (!clean) return { deleted: false, docId: null };
+
+  const existingId = await resolveExistingDocId(
+    APPWRITE_COLLECTIONS.products,
+    [
+      { field: 'id', value: clean },
+      { field: 'sku', value: clean },
+    ],
+    [toCaseSafeAppwriteId(clean, 'prod'), toSafeAppwriteId(clean, 'prod')],
+  );
+  if (!existingId) return { deleted: false, docId: null };
+  await databases.deleteDocument(dbId, APPWRITE_COLLECTIONS.products, existingId);
+  return { deleted: true, docId: existingId };
+}
+
+export async function cleanupUnreferencedAppwriteFiles(
+  candidateUrls: string[],
+  activeReferenceUrls: Iterable<string>,
+): Promise<{ deleted: number; skippedShared: number; failed: number }> {
+  if (!isAppwriteServerConfigured() || !candidateUrls.length) {
+    return { deleted: 0, skippedShared: 0, failed: 0 };
+  }
+  const activeRefs = new Set<string>();
+  for (const url of activeReferenceUrls) {
+    const ref = extractAppwriteFileRef(url);
+    if (ref) activeRefs.add(`${ref.bucketId}/${ref.fileId}`);
+  }
+  const seenCandidates = new Set<string>();
+  const { storage } = createAppwriteServerServices();
+  let deleted = 0;
+  let skippedShared = 0;
+  let failed = 0;
+  for (const url of candidateUrls) {
+    const ref = extractAppwriteFileRef(url);
+    if (!ref) continue;
+    const key = `${ref.bucketId}/${ref.fileId}`;
+    if (seenCandidates.has(key)) continue;
+    seenCandidates.add(key);
+    if (activeRefs.has(key)) {
+      skippedShared += 1;
+      continue;
+    }
+    try {
+      await storage.deleteFile(ref.bucketId, ref.fileId);
+      deleted += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  return { deleted, skippedShared, failed };
 }
 
 export async function upsertAppwriteCategoryFromServer(category: Category): Promise<{ docId: string; created: boolean }> {
@@ -1465,6 +1613,46 @@ export async function deleteAppwriteCategoryFromServer(idOrKey: string): Promise
   return true;
 }
 
+let footerConfigAttrEnsured = false;
+let footerConfigAttrPromise: Promise<boolean> | null = null;
+
+export async function ensureFooterConfigAttribute(): Promise<boolean> {
+  if (footerConfigAttrEnsured) return true;
+  if (!isAppwriteServerConfigured()) return false;
+  if (footerConfigAttrPromise) return footerConfigAttrPromise;
+
+  footerConfigAttrPromise = (async () => {
+    try {
+      await resolveActiveDatabaseId();
+      const { databases } = createAppwriteServerServices();
+      const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+      const col = await databases.getCollection(dbId, APPWRITE_COLLECTIONS.settings);
+      const attrs = (col.attributes || []) as Array<{ key?: string; status?: string }>;
+      const existing = attrs.find((a) => a?.key === 'footerConfigJson');
+      if (existing) {
+        if (existing.status === 'available') {
+          footerConfigAttrEnsured = true;
+          return true;
+        }
+        await waitForAttributeAvailable(databases, dbId, APPWRITE_COLLECTIONS.settings, 'footerConfigJson');
+        footerConfigAttrEnsured = true;
+        return true;
+      }
+      await databases.createStringAttribute(dbId, APPWRITE_COLLECTIONS.settings, 'footerConfigJson', 50000, false);
+      await waitForAttributeAvailable(databases, dbId, APPWRITE_COLLECTIONS.settings, 'footerConfigJson');
+      footerConfigAttrEnsured = true;
+      return true;
+    } catch (err) {
+      console.error('[Appwrite] Failed to ensure footerConfigJson attribute:', err);
+      return false;
+    } finally {
+      footerConfigAttrPromise = null;
+    }
+  })();
+
+  return footerConfigAttrPromise;
+}
+
 export async function saveAppwriteSettingsFromServer(settings: Partial<StoreSettings>): Promise<void> {
   await resolveActiveDatabaseId();
   const { databases } = createAppwriteServerServices();
@@ -1489,11 +1677,39 @@ export async function saveAppwriteSettingsFromServer(settings: Partial<StoreSett
     merged.paymentMethods = existingDeserialized?.paymentMethods;
   }
 
+  if (settings.footerConfig === undefined && existingDeserialized?.footerConfig) {
+    merged.footerConfig = existingDeserialized.footerConfig;
+  }
+
   const serialized = serializeSettingsForAppwrite(merged);
-  if (existingDoc) {
-    await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.settings, 'main', serialized);
-  } else {
-    await databases.createDocument(dbId, APPWRITE_COLLECTIONS.settings, 'main', serialized);
+  const writingFooter = 'footerConfigJson' in serialized;
+  if (writingFooter && !footerConfigAttrEnsured) {
+    const ready = await ensureFooterConfigAttribute();
+    if (!ready) {
+      throw new Error('تعذر تجهيز حقل إعدادات التذييل (footerConfigJson) داخل قاعدة بيانات Appwrite.');
+    }
+  }
+
+  const persist = async () => {
+    if (existingDoc) {
+      await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.settings, 'main', serialized);
+    } else {
+      await databases.createDocument(dbId, APPWRITE_COLLECTIONS.settings, 'main', serialized);
+    }
+  };
+
+  try {
+    await persist();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (writingFooter && /unknown attribute.*footerConfigJson/i.test(msg)) {
+      footerConfigAttrEnsured = false;
+      const ready = await ensureFooterConfigAttribute();
+      if (!ready) throw err;
+      await persist();
+      return;
+    }
+    throw err;
   }
 }
 
@@ -1558,4 +1774,186 @@ export async function bootstrapAppwriteOwnerAccount(params: {
   });
 }
 
+export async function saveAppwriteOrderFromServer(order: Order): Promise<{ docId: string }> {
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const orderNo = String(order.orderNo || order.id || '').trim().toUpperCase();
+  const docId = toSafeAppwriteId(orderNo || order.id, 'ord');
+  const ownerUid = typeof order.customerUid === 'string' ? order.customerUid.trim() : '';
 
+  const docPermissions = [
+    Permission.read(Role.team('admins')),
+    Permission.update(Role.team('admins')),
+    Permission.delete(Role.team('admins')),
+    ...(ownerUid ? [Permission.read(Role.user(ownerUid))] : []),
+  ];
+
+  const serializedOrder = serializeOrderForAppwrite({
+    ...order,
+    id: order.id || orderNo,
+    orderNo,
+    customerUid: ownerUid,
+  });
+
+  try {
+    await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.orders, docId, serializedOrder, docPermissions);
+  } catch {
+    await databases.createDocument(dbId, APPWRITE_COLLECTIONS.orders, docId, serializedOrder, docPermissions);
+  }
+
+  const tracking: OrderTrackingInfo = {
+    orderNo,
+    status: order.status || 'pending',
+    itemsCount: Math.max(1, Number(order.itemsCount) || order.items?.length || 1),
+    subtotal: Number(order.subtotal) || 0,
+    delivery: Number(order.delivery) || 0,
+    total: Number(order.total) || 0,
+    deliveryLabel: String(order.deliveryLabel || ''),
+    deliveryDays: String(order.deliveryDays || ''),
+    paymentLabel: String(order.paymentLabel || ''),
+    paymentVerified: Boolean(order.paymentVerified),
+    itemsSummary: Array.isArray(order.items)
+      ? order.items.map((it) => ({ name: it.name, qty: it.qty, price: it.price }))
+      : [],
+    placedAt: String(order.placedAt || new Date().toISOString()),
+    updatedAt: String(order.updatedAt || order.placedAt || new Date().toISOString()),
+  };
+  const serializedTracking = serializeTrackingForAppwrite(tracking);
+
+  try {
+    await databases.updateDocument(
+      dbId,
+      APPWRITE_COLLECTIONS.orderTracking,
+      docId,
+      serializedTracking,
+      docPermissions,
+    );
+  } catch {
+    await databases
+      .createDocument(dbId, APPWRITE_COLLECTIONS.orderTracking, docId, serializedTracking, docPermissions)
+      .catch(() => {});
+  }
+
+  return { docId };
+}
+
+export async function listAppwriteOrdersFromServer(): Promise<Order[]> {
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const docs = await listAllServerDocuments(databases, dbId, APPWRITE_COLLECTIONS.orders);
+  return docs
+    .map(deserializeOrderFromAppwrite)
+    .sort((a, b) => new Date(b.placedAt || 0).getTime() - new Date(a.placedAt || 0).getTime());
+}
+
+export async function listAppwriteCustomerOrdersFromServer(customerUid: string): Promise<Order[]> {
+  const safeUid = String(customerUid || '').trim();
+  if (!safeUid) return [];
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const out: Record<string, unknown>[] = [];
+  let cursorAfter: string | null = null;
+  for (let page = 0; page < 25; page++) {
+    const queries = [Query.equal('customerUid', safeUid), Query.limit(100)];
+    if (cursorAfter) queries.push(Query.cursorAfter(cursorAfter));
+    const list = await databases.listDocuments(dbId, APPWRITE_COLLECTIONS.orders, queries);
+    for (const doc of list.documents || []) {
+      out.push(doc as unknown as Record<string, unknown>);
+    }
+    if ((list.documents || []).length < 100) break;
+    cursorAfter = list.documents[list.documents.length - 1].$id;
+  }
+  return out
+    .map(deserializeOrderFromAppwrite)
+    .filter((o) => String(o.customerUid || '').trim() === safeUid)
+    .sort((a, b) => new Date(b.placedAt || 0).getTime() - new Date(a.placedAt || 0).getTime());
+}
+
+export async function updateAppwriteOrderFromServer(
+  idOrOrderNo: string,
+  patch: { status?: string; paymentVerified?: boolean },
+): Promise<boolean> {
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const clean = String(idOrOrderNo || '').trim();
+  if (!clean) return false;
+
+  const existingId = await resolveExistingDocId(
+    APPWRITE_COLLECTIONS.orders,
+    [
+      { field: 'orderNo', value: clean.toUpperCase() },
+      { field: 'id', value: clean },
+    ],
+    [toSafeAppwriteId(clean.toUpperCase(), 'ord'), toSafeAppwriteId(clean, 'ord')],
+  );
+  if (!existingId) return false;
+
+  const payload: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+  if (patch.status) payload.status = patch.status;
+  if (typeof patch.paymentVerified === 'boolean') payload.paymentVerified = patch.paymentVerified;
+
+  await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.orders, existingId, payload);
+  await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.orderTracking, existingId, payload).catch(() => {});
+  return true;
+}
+
+export async function deleteAppwriteOrderFromServer(idOrOrderNo: string): Promise<boolean> {
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const clean = String(idOrOrderNo || '').trim();
+  if (!clean) return false;
+
+  const existingId = await resolveExistingDocId(
+    APPWRITE_COLLECTIONS.orders,
+    [
+      { field: 'orderNo', value: clean.toUpperCase() },
+      { field: 'id', value: clean },
+    ],
+    [toSafeAppwriteId(clean.toUpperCase(), 'ord'), toSafeAppwriteId(clean, 'ord')],
+  );
+  if (!existingId) return false;
+
+  await databases.deleteDocument(dbId, APPWRITE_COLLECTIONS.orderTracking, existingId).catch(() => {});
+  await databases.deleteDocument(dbId, APPWRITE_COLLECTIONS.orders, existingId);
+  return true;
+}
+
+/**
+ * Reads ONLY the `updatedAt` field of `store_settings/main` (1 Appwrite document read)
+ * so separate Cloud Run instances can check freshness without scanning ~160 catalog docs.
+ */
+export async function readAppwriteSettingsUpdatedAt(): Promise<string | null> {
+  if (!isAppwriteServerConfigured()) return null;
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const doc = (await databases.getDocument(dbId, APPWRITE_COLLECTIONS.settings, 'main')) as unknown as Record<
+    string,
+    unknown
+  >;
+  const raw = typeof doc?.updatedAt === 'string' ? doc.updatedAt.trim() : '';
+  return raw || (typeof doc?.$updatedAt === 'string' ? doc.$updatedAt.trim() : null);
+}
+
+/**
+ * Stamps `store_settings/main.updatedAt` after any catalog/settings/category/product mutation
+ * so every Cloud Run instance detects the new catalog version on its next lightweight check.
+ */
+export async function touchAppwriteCatalogVersion(iso?: string): Promise<string> {
+  if (!isAppwriteServerConfigured()) {
+    return iso || new Date().toISOString();
+  }
+  await resolveActiveDatabaseId();
+  const { databases } = createAppwriteServerServices();
+  const dbId = APPWRITE_SERVER_CONFIG.databaseId;
+  const nextIso = iso && iso.trim() ? iso.trim() : new Date().toISOString();
+  await databases.updateDocument(dbId, APPWRITE_COLLECTIONS.settings, 'main', {
+    updatedAt: nextIso,
+  });
+  return nextIso;
+}

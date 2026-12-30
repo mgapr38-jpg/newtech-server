@@ -23,7 +23,7 @@ export interface StoredPaymentMethod {
   order: number;
 }
 
-export type PaymentMethodsSource = 'appwrite' | 'disk-cache' | 'catalog-fallback' | 'empty';
+export type PaymentMethodsSource = 'appwrite' | 'disk-cache' | 'empty';
 
 export interface PaymentMethodsSnapshot {
   paymentMethods: StoredPaymentMethod[];
@@ -42,7 +42,6 @@ export interface PaymentMethodsServiceDeps {
   writeToAppwrite?: (paymentMethods: StoredPaymentMethod[], updatedAt: string) => Promise<void>;
   onPersistPublicCatalog?: (paymentMethods: StoredPaymentMethod[], updatedAt: string) => void;
   cacheFilePath?: string;
-  fallbackCatalogPath?: string;
   ttlMs?: number;
   errorBackoffMs?: number;
   now?: () => number;
@@ -182,8 +181,6 @@ function parsePaymentMethodsJson(raw: unknown): unknown[] {
 export function createPaymentMethodsService(deps: PaymentMethodsServiceDeps = {}) {
   const rootDir = process.cwd();
   const cacheFilePath = deps.cacheFilePath || path.join(rootDir, 'data', 'payment-methods-cache.json');
-  const fallbackCatalogPath =
-    deps.fallbackCatalogPath || path.join(rootDir, 'public', 'catalog-fallback.json');
   const ttlMs = deps.ttlMs ?? DEFAULT_TTL_MS;
   const errorBackoffMs = deps.errorBackoffMs ?? DEFAULT_ERROR_BACKOFF_MS;
   const nowFn = deps.now || (() => Date.now());
@@ -276,32 +273,6 @@ export function createPaymentMethodsService(deps: PaymentMethodsServiceDeps = {}
       }
     } catch {
       // ignore corrupted cache file and fall through
-    }
-
-    // 2. Fall back to existing public/catalog-fallback.json (preserves current links, numbers & logos!)
-    try {
-      if (fs.existsSync(fallbackCatalogPath)) {
-        const parsed = JSON.parse(fs.readFileSync(fallbackCatalogPath, 'utf8')) as {
-          exportedAt?: string;
-          settings?: { paymentMethods?: unknown[]; updatedAt?: string };
-        };
-        const list = sanitizePaymentMethodsList(parsed.settings?.paymentMethods);
-        if (list.length > 0) {
-          const version = 1;
-          return {
-            paymentMethods: list,
-            updatedAt: String(parsed.settings?.updatedAt || parsed.exportedAt || new Date(now).toISOString()),
-            version,
-            etag: computePaymentMethodsEtag(list, version),
-            source: 'catalog-fallback',
-            stale: false,
-            fetchedAt: 0,
-            expiresAt: 0,
-          };
-        }
-      }
-    } catch {
-      // ignore
     }
 
     return {

@@ -30,6 +30,7 @@ import {
 import { Link, useLocation, useNavigate } from '../context/RouterContext';
 import { ORDER_STATUS_LABELS, useStore } from '../context/StoreContext';
 import { sanitizeExternalUrl } from '../utils/imageUpload';
+import { getAppwriteFileViewUrl, resolveLocalMediaFallback, resolveOptimizedMediaUrl } from '../lib/appwrite';
 import { PWAInstallButton } from './PWAComponents';
 import type { Category, OrderStatus, Product } from '../types';
 
@@ -48,20 +49,44 @@ export function StoreLogo({
   iconSize?: number;
   iconClassName?: string;
 }) {
+  const normalizedLogo = React.useMemo(() => (logo ? resolveOptimizedMediaUrl(logo) : ''), [logo]);
+  const directFallbackLogo = React.useMemo(() => (logo ? getAppwriteFileViewUrl(logo) : ''), [logo]);
+  const [imgSrc, setImgSrc] = useState(normalizedLogo);
   const [imgError, setImgError] = useState(false);
+  const retryStepRef = useRef(0);
 
   useEffect(() => {
+    setImgSrc(normalizedLogo);
     setImgError(false);
-  }, [logo]);
+    retryStepRef.current = 0;
+  }, [normalizedLogo]);
 
-  if (logo && !imgError) {
+  if (imgSrc && !imgError) {
     return (
       <img
-        src={logo}
+        src={imgSrc}
         alt={alt}
         decoding="async"
         referrerPolicy="no-referrer"
-        onError={() => setImgError(true)}
+        onError={() => {
+          if (retryStepRef.current === 0 && directFallbackLogo && directFallbackLogo !== imgSrc) {
+            retryStepRef.current = 1;
+            setImgSrc(directFallbackLogo);
+            return;
+          }
+          if (retryStepRef.current <= 1 && logo) {
+            retryStepRef.current = 2;
+            void resolveLocalMediaFallback(logo).then((localUrl) => {
+              if (localUrl && localUrl !== imgSrc) {
+                setImgSrc(localUrl);
+              } else {
+                setImgError(true);
+              }
+            });
+            return;
+          }
+          setImgError(true);
+        }}
         className={`${className} ${rounded} shrink-0 object-cover ring-1 ring-black/[0.06]`}
       />
     );
@@ -79,38 +104,78 @@ export function ProductImage({
   alt = '',
   className = '',
   imgClassName = '',
+  variant: _variant = 'card',
+  priority = false,
   onImageError,
 }: {
   src?: string;
   alt?: string;
   className?: string;
   imgClassName?: string;
+  variant?: 'card' | 'detail' | 'thumb' | 'original';
+  priority?: boolean;
   onImageError?: () => void;
 }) {
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(src ? 'loading' : 'error');
+  // Serve verified local copies via /api/store/media (content-hashed) and fallback cleanly to original Appwrite getFileView.
+  const viewSrc = React.useMemo(() => (src ? resolveOptimizedMediaUrl(src) : ''), [src]);
+  const directFallbackSrc = React.useMemo(() => (src ? getAppwriteFileViewUrl(src) : ''), [src]);
+
+  const [effectiveSrc, setEffectiveSrc] = useState(viewSrc);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(viewSrc ? 'loading' : 'error');
+  const retryStepRef = useRef(0);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
-    setStatus(src ? 'loading' : 'error');
-    if (!src) {
+    setEffectiveSrc(viewSrc);
+    retryStepRef.current = 0;
+    if (!viewSrc) {
+      setStatus('error');
       onImageError?.();
+      return;
     }
-  }, [src]);
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0 && el.getAttribute('src') === viewSrc) {
+      setStatus('ready');
+    } else {
+      setStatus('loading');
+    }
+  }, [viewSrc]);
 
   return (
     <div className={`relative overflow-hidden bg-[#FBF6F5] ${className}`}>
-      {src && status !== 'error' && (
+      {effectiveSrc && status !== 'error' && (
         <img
-          src={src}
+          ref={imgRef}
+          src={effectiveSrc}
           alt={alt}
-          loading="lazy"
-          decoding="async"
+          sizes="(max-width: 767px) 50vw, (max-width: 1023px) 33vw, 25vw"
+          loading={priority ? 'eager' : 'lazy'}
+          fetchPriority={priority ? 'high' : undefined}
+          decoding={priority ? 'sync' : 'async'}
           referrerPolicy="no-referrer"
           onLoad={() => setStatus('ready')}
           onError={() => {
+            if (retryStepRef.current === 0 && directFallbackSrc && directFallbackSrc !== effectiveSrc) {
+              retryStepRef.current = 1;
+              setEffectiveSrc(directFallbackSrc);
+              return;
+            }
+            if (src && retryStepRef.current <= 1) {
+              retryStepRef.current = 2;
+              void resolveLocalMediaFallback(src).then((localUrl) => {
+                if (localUrl && localUrl !== effectiveSrc) {
+                  setEffectiveSrc(localUrl);
+                  return;
+                }
+                setStatus('error');
+                onImageError?.();
+              });
+              return;
+            }
             setStatus('error');
             onImageError?.();
           }}
-          className={`h-full w-full object-cover transition-opacity duration-300 ${
+          className={`h-full w-full object-cover transition-opacity duration-200 ${
             status === 'ready' ? 'opacity-100' : 'opacity-0'
           } ${imgClassName}`}
         />
@@ -140,28 +205,55 @@ export function CategoryIcon({
   size = 18,
   strokeWidth = 2.1,
   className = '',
+  priority = false,
 }: {
   category?: Partial<Category> | null;
   size?: number;
   strokeWidth?: number;
   className?: string;
+  priority?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
-  const iconImage = (category?.iconImage || '').trim();
+  const rawIcon = (category?.iconImage || '').trim();
+  const iconImage = React.useMemo(() => (rawIcon ? resolveOptimizedMediaUrl(rawIcon) : ''), [rawIcon]);
+  const directFallbackIcon = React.useMemo(() => (rawIcon ? getAppwriteFileViewUrl(rawIcon) : ''), [rawIcon]);
+  const [effectiveIcon, setEffectiveIcon] = useState(iconImage);
+  const retryStepRef = useRef(0);
 
   useEffect(() => {
     setFailed(false);
+    setEffectiveIcon(iconImage);
+    retryStepRef.current = 0;
   }, [iconImage]);
 
-  if (iconImage && !failed) {
+  if (effectiveIcon && !failed) {
     return (
       <img
-        src={iconImage}
+        src={effectiveIcon}
         alt={category?.label || ''}
-        loading="lazy"
-        decoding="async"
+        loading={priority ? 'eager' : 'lazy'}
+        fetchPriority={priority ? 'high' : undefined}
+        decoding={priority ? 'sync' : 'async'}
         referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
+        onError={() => {
+          if (retryStepRef.current === 0 && directFallbackIcon && directFallbackIcon !== effectiveIcon) {
+            retryStepRef.current = 1;
+            setEffectiveIcon(directFallbackIcon);
+            return;
+          }
+          if (retryStepRef.current <= 1 && rawIcon) {
+            retryStepRef.current = 2;
+            void resolveLocalMediaFallback(rawIcon).then((localUrl) => {
+              if (localUrl && localUrl !== effectiveIcon) {
+                setEffectiveIcon(localUrl);
+              } else {
+                setFailed(true);
+              }
+            });
+            return;
+          }
+          setFailed(true);
+        }}
         className={`h-full w-full object-cover ${className}`}
       />
     );
@@ -201,7 +293,7 @@ export function SectionHeading({
   );
 }
 
-export function ProductCard({ product }: { product: Product }) {
+export function ProductCard({ product, priority = false }: { product: Product; priority?: boolean }) {
   const { addToCart, catLabel, money, shareProduct, isFavorite, toggleFavorite } = useStore();
   const sku = (product.sku || product.id || '').trim();
   const fav = isFavorite(sku);
@@ -218,6 +310,7 @@ export function ProductCard({ product }: { product: Product }) {
           <ProductImage
             src={product.image}
             alt={product.name}
+            priority={priority}
             className="aspect-square w-full"
             imgClassName={
               isOutOfStock
@@ -433,7 +526,7 @@ export function ImageLightbox({
           </div>
         ) : (
           <img
-            src={list[active]}
+            src={getAppwriteFileViewUrl(list[active])}
             alt={alt}
             decoding="async"
             referrerPolicy="no-referrer"
@@ -477,7 +570,7 @@ export function ImageLightbox({
                   i === active ? 'ring-primary' : 'opacity-70 ring-white/20 hover:opacity-100'
                 }`}
               >
-                <img src={src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                <img src={getAppwriteFileViewUrl(src)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
               </button>
             ))}
           </div>
@@ -973,7 +1066,7 @@ export function CategoriesDrawer() {
           })}
         </div>
 
-        <div className="border-t border-black/[0.06] p-4">
+        <div className="space-y-2 border-t border-black/[0.06] p-4">
           <Link
             to="/shop"
             onClick={closeDrawer}
@@ -981,6 +1074,14 @@ export function CategoriesDrawer() {
           >
             <span>عرض كل المنتجات</span>
             <ArrowLeft size={15} />
+          </Link>
+          <Link
+            to="/admin"
+            onClick={closeDrawer}
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-2xl border border-black/[0.08] bg-[#FBF6F5] px-4 text-[12px] font-bold text-[#5B5150] transition hover:border-primary/30 hover:text-primary"
+          >
+            <Settings size={14} />
+            <span>لوحة التحكم (الإدارة)</span>
           </Link>
         </div>
       </aside>
@@ -1396,7 +1497,7 @@ export function PromoMediaPreview({
   return (
     <div className={`relative w-full overflow-hidden bg-[#FBF6F5] ${className}`}>
       <img
-        src={safeSrc}
+        src={getAppwriteFileViewUrl(safeSrc)}
         alt={alt || 'عرض خاص'}
         loading="lazy"
         decoding="async"

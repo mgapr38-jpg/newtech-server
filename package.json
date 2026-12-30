@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
-    "build": "vite build && vite build --config vite.admin.config.ts",
+    "build": "vite build",
     "build:store": "vite build --config vite.store.config.ts",
     "build:admin": "vite build --config vite.admin.config.ts",
     "build:all": "npm run build:store && npm run build:admin",

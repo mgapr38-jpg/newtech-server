@@ -29,6 +29,7 @@ import {
   savePendingPaymentSnapshot,
   sortPaymentMethods,
 } from '../lib/paymentMethods';
+import { readImageFileAsDataUrl } from '../utils/imageUpload';
 import { useSeo } from '../utils/seo';
 import type { Order, PaymentMethod } from '../types';
 
@@ -185,6 +186,7 @@ export default function CheckoutPage() {
   const [uploadingProof, setUploadingProof] = useState(false);
   const [copiedDetails, setCopiedDetails] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
   const [placedPaymentMethod, setPlacedPaymentMethod] = useState<PaymentMethod | null>(null);
@@ -240,23 +242,21 @@ export default function CheckoutPage() {
     }
   };
 
-  const handleReceiptChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleReceiptChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setUploadingProof(true);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setPaymentProof(reader.result);
-      }
+    setSubmitError('');
+    try {
+      const compressed = await readImageFileAsDataUrl(file, 900, 0.72);
+      setPaymentProof(compressed);
+      setErrors((prev) => ({ ...prev, paymentRef: '' }));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذّر قراءة صورة الإيصال، جرّب إدخال رقم العملية.');
+    } finally {
       setUploadingProof(false);
-    };
-    reader.onerror = () => {
-      notify('تعذّر قراءة صورة الإيصال، جرّب إدخال رقم العملية.');
-      setUploadingProof(false);
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   const validate = () => {
@@ -277,6 +277,7 @@ export default function CheckoutPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitError('');
     if (!validate()) return;
 
     setSubmitting(true);
@@ -348,7 +349,12 @@ export default function CheckoutPage() {
       notify('تم تسجيل طلبك بحالة قيد الانتظار (Pending)');
     } catch (err) {
       console.error('Failed to submit order:', err);
-      notify('تعذّر حفظ الطلب. يرجى التحقق من الاتصال والمحاولة مرة أخرى.');
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'تعذّر حفظ الطلب. يرجى التحقق من الاتصال والمحاولة مرة أخرى.';
+      setSubmitError(msg);
+      notify(msg);
     } finally {
       setSubmitting(false);
     }
@@ -931,6 +937,13 @@ export default function CheckoutPage() {
                 </span>
               </div>
             </div>
+
+            {submitError && (
+              <div className="mt-4 flex items-start gap-2 rounded-2xl border border-primary/25 bg-[#FFF4F5] p-3 text-[12px] font-bold text-primary">
+                <AlertCircle size={15} className="mt-0.5 shrink-0" />
+                <span>{submitError}</span>
+              </div>
+            )}
 
             <button
               type="submit"

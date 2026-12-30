@@ -502,7 +502,7 @@ export default function NewYearOffersPage({
             </div>
 
             <div className="grid grid-cols-2 justify-items-center gap-x-4 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-              {topCategories.map((cat) => {
+              {topCategories.map((cat, index) => {
                 const count = countForScope(cat.key);
                 return (
                   <Link
@@ -533,7 +533,7 @@ export default function NewYearOffersPage({
                       />
 
                       <span className="relative z-10 grid h-20 w-20 place-items-center overflow-hidden rounded-full bg-white/80 text-primary shadow-[0_8px_18px_-10px_rgba(26,24,24,0.28)] ring-2 ring-white transition duration-300 group-hover:scale-105 md:h-22 md:w-22">
-                        <CategoryIcon category={cat} size={30} />
+                        <CategoryIcon category={cat} size={30} priority={index < 5} />
                       </span>
                     </div>
 

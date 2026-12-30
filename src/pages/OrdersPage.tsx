@@ -213,7 +213,7 @@ export default function OrdersPage() {
                       </Link>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        {(order.status === 'new' || order.status === 'preparing') &&
+                        {(order.status === 'pending' || order.status === 'new' || order.status === 'preparing') &&
                           (confirmCancelId === order.id ? (
                             <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1">
                               <span className="text-[11px] font-bold text-amber-800">تأكيد إلغاء الطلب؟</span>

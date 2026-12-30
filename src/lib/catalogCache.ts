@@ -39,7 +39,7 @@ export const CACHE_TTL = {
   categoriesFreshMs: 15 * 60 * 1000,     // 15 min fresh
   settingsFreshMs: 15 * 60 * 1000,       // 15 min fresh
   swrWindowMs: 24 * 60 * 60 * 1000,      // 24 hr stale-while-revalidate window
-  versionCheckCooldownMs: 60 * 1000,     // Check tiny /api/store/cache-version at most once per 60s
+  versionCheckCooldownMs: 15 * 1000,     // Matches server 15s lightweight version check window
   backgroundRevalidateCooldownMs: 45 * 1000,
 } as const;
 
@@ -63,9 +63,14 @@ export interface CatalogCachePayload {
   products: Product[];
 }
 
+export const CATALOG_CACHE_FORMAT = 2;
+
 export interface CatalogCacheMeta {
   version: number;
+  cacheFormat?: number;
   serverVersion?: number;
+  etag?: string;
+  remoteUpdatedAt?: string;
   ts: number;
   productsTs: number;
   categoriesTs: number;
@@ -295,6 +300,8 @@ export async function writeMultiLevelCatalogCache(
   options?: {
     version?: number;
     serverVersion?: number;
+    etag?: string;
+    remoteUpdatedAt?: string;
     reason?: CacheInvalidationReason;
     updatedAt?: string;
     skipPeak?: boolean;
@@ -302,6 +309,17 @@ export async function writeMultiLevelCatalogCache(
 ): Promise<CatalogCachePayload> {
   const ts = nowMs();
   const prevMeta = readCatalogMeta();
+  // Guard against an incomplete/empty response silently clobbering a healthy cached catalog
+  if (
+    Array.isArray(data.products) &&
+    data.products.length === 0 &&
+    (prevMeta?.productsCount || 0) > 0 &&
+    options?.reason !== 'product-deleted' &&
+    options?.reason !== 'manual'
+  ) {
+    if (l1Catalog) return l1Catalog;
+  }
+
   const nextVersion =
     typeof options?.version === 'number'
       ? options.version
@@ -325,7 +343,10 @@ export async function writeMultiLevelCatalogCache(
 
   const meta: CatalogCacheMeta = {
     version: nextVersion,
+    cacheFormat: CATALOG_CACHE_FORMAT,
     serverVersion: options?.serverVersion ?? prevMeta?.serverVersion,
+    etag: options?.etag ?? prevMeta?.etag,
+    remoteUpdatedAt: options?.remoteUpdatedAt ?? prevMeta?.remoteUpdatedAt,
     ts,
     productsTs: ts,
     categoriesTs: ts,
@@ -385,10 +406,14 @@ export function evaluateCatalogFreshness(
   const ts = Math.max(payload.ts || 0, meta?.ts || 0);
   const ageMs = ts > 0 ? Math.max(0, nowMs() - ts) : Infinity;
 
-  // If server version is strictly newer than cached version, treat as stale so SWR refreshes immediately
+  const cachedServerVer = meta?.serverVersion ?? 0;
   const cachedVer = Math.max(payload.version || 0, meta?.version || 0);
+  const formatOutdated = (meta?.cacheFormat || 1) < CATALOG_CACHE_FORMAT;
   const versionOutdated =
-    typeof serverVersion === 'number' && serverVersion > 0 && serverVersion !== cachedVer;
+    formatOutdated ||
+    (typeof serverVersion === 'number' &&
+      serverVersion > 0 &&
+      (cachedServerVer > 0 ? serverVersion !== cachedServerVer : serverVersion !== cachedVer));
 
   const isFresh = !versionOutdated && ageMs < CACHE_TTL.productsFreshMs;
   const withinSwr = ageMs < CACHE_TTL.swrWindowMs;
@@ -428,7 +453,10 @@ export function canBackgroundRevalidate(force = false): boolean {
 export interface ServerCacheVersion {
   version: number;
   updatedAt: string;
+  remoteUpdatedAt?: string | null;
   lastReason?: string;
+  versionSynced?: boolean;
+  etag?: string | null;
 }
 
 export async function checkServerCacheVersion(force = false): Promise<ServerCacheVersion | null> {
@@ -445,7 +473,10 @@ export async function checkServerCacheVersion(force = false): Promise<ServerCach
     return {
       version: data.version,
       updatedAt: String(data.updatedAt || ''),
+      remoteUpdatedAt: data.remoteUpdatedAt ?? null,
       lastReason: typeof data.lastReason === 'string' ? data.lastReason : undefined,
+      versionSynced: data.versionSynced,
+      etag: data.etag ?? null,
     };
   } catch {
     return null;
@@ -460,10 +491,18 @@ export function broadcastCatalogInvalidation(
   version: number,
   topic: 'settings' | 'categories' | 'products' = 'products',
 ): void {
+  const detail = { topic, reason, version, invalidated: true, ts: nowMs() };
+  try {
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('newtech:catalog-invalidated', { detail }));
+    }
+  } catch {
+    // Ignore CustomEvent issues
+  }
   try {
     if (typeof BroadcastChannel === 'undefined') return;
     const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
-    ch.postMessage({ topic, reason, version, invalidated: true, ts: nowMs() });
+    ch.postMessage(detail);
     ch.close();
   } catch {
     // Ignore environments without BroadcastChannel
@@ -493,11 +532,42 @@ export function markLocalCacheStale(reason: CacheInvalidationReason): void {
   l1LastVersionCheckAt = 0;
 }
 
+const PENDING_SYNC_KEY = 'newtech_pending_version_sync_v1';
+
+export function markPendingVersionSync(reason: CacheInvalidationReason): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify({ reason, ts: nowMs() }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function flushPendingVersionSync(authHeader: string | null): Promise<boolean> {
+  if (!authHeader || typeof localStorage === 'undefined') return false;
+  const raw = localStorage.getItem(PENDING_SYNC_KEY);
+  if (!raw) return true;
+  const parsed = safeParseJson<{ reason?: CacheInvalidationReason }>(raw);
+  const res = await notifyServerCacheInvalidation(parsed?.reason || 'manual', authHeader);
+  if (res && res.versionSynced !== false) {
+    try {
+      localStorage.removeItem(PENDING_SYNC_KEY);
+    } catch {
+      // ignore
+    }
+    return true;
+  }
+  return false;
+}
+
 export async function notifyServerCacheInvalidation(
   reason: CacheInvalidationReason,
   authHeader: string | null,
 ): Promise<ServerCacheVersion | null> {
-  if (!authHeader || typeof fetch === 'undefined') return null;
+  if (!authHeader || typeof fetch === 'undefined') {
+    markPendingVersionSync(reason);
+    return null;
+  }
   try {
     const resp = await fetch('/api/admin/cache/invalidate', {
       method: 'POST',
@@ -505,23 +575,37 @@ export async function notifyServerCacheInvalidation(
         'Content-Type': 'application/json',
         Authorization: authHeader,
       },
-      body: JSON.stringify({ reason }),
+      body: JSON.stringify({ reason, forceResync: false }),
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      markPendingVersionSync(reason);
+      return null;
+    }
     const data = (await resp.json()) as Partial<ServerCacheVersion>;
     if (typeof data.version === 'number') {
       const prev = readCatalogMeta();
       if (prev) {
         writeCatalogMeta({ ...prev, serverVersion: data.version, version: Math.max(prev.version, data.version) });
       }
+      if (data.versionSynced === false) {
+        markPendingVersionSync(reason);
+      } else if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(PENDING_SYNC_KEY);
+        } catch {
+          // ignore
+        }
+      }
       return {
         version: data.version,
         updatedAt: String(data.updatedAt || new Date().toISOString()),
         lastReason: reason,
+        versionSynced: data.versionSynced,
       };
     }
     return null;
   } catch {
+    markPendingVersionSync(reason);
     return null;
   }
 }

@@ -39,6 +39,7 @@ import {
   ensureAppwriteSchema,
   isAppwriteServerConfigured,
   isUsingSharedStorageBucket,
+  resolveActiveDatabaseId,
 } from './appwriteAdmin';
 
 const BACKUP_INTERVAL_HOURS = 24;
@@ -207,6 +208,7 @@ export function decryptAndVerifyBackupPayload(
 }
 
 async function listAllServerDocuments(collectionId: string): Promise<Record<string, unknown>[]> {
+  await resolveActiveDatabaseId();
   const { databases } = createAppwriteServerServices();
   const dbId = APPWRITE_SERVER_CONFIG.databaseId;
   const out: Record<string, unknown>[] = [];
@@ -254,6 +256,7 @@ export async function collectAppwriteFullSnapshot(
   trigger: 'auto' | 'manual' | 'pre-restore' = 'manual',
   label?: string,
 ): Promise<DecryptedBackupPayload> {
+  await resolveActiveDatabaseId();
   const { databases, storage } = createAppwriteServerServices();
   const dbId = APPWRITE_SERVER_CONFIG.databaseId;
 

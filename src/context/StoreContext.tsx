@@ -23,17 +23,16 @@ import {
   deleteAppwriteOrder,
   fetchAppwriteAdminOverview,
   fetchAppwriteCustomerOrders,
+  fetchAppwriteOrdersOnly,
   fetchAppwritePublicCatalog,
   loginAppwriteAdminCredentials,
   logoutAppwriteSession,
-  placeAppwriteOrder,
   removeAppwriteCredentialManager,
   resolveAppwriteSession,
   saveAppwriteCustomerProfile,
   saveAppwriteSettings,
   subscribeAppwriteCatalog,
   toggleAppwriteCredentialManager,
-  trackAppwriteOrder,
   updateAppwriteOrder,
   updateAppwriteProductsOrder,
   upsertAppwriteCategory,
@@ -62,9 +61,11 @@ import type {
 
 import {
   CACHE_KEYS,
+  CATALOG_CACHE_FORMAT,
   broadcastCatalogInvalidation,
   checkServerCacheVersion,
   evaluateCatalogFreshness,
+  flushPendingVersionSync,
   markLocalCacheStale,
   notifyServerCacheInvalidation,
   preservePeakCatalogBackup,
@@ -235,6 +236,7 @@ export interface CloudSyncState {
   emailPasswordEnabled: boolean | null;
   lastSyncedAt: string | null;
   lastBackupAt: string | null;
+  catalogSource?: 'appwrite-live' | 'appwrite-cache' | 'offline-fallback' | 'local-cache';
 }
 
 interface StoreContextValue {
@@ -326,7 +328,7 @@ interface StoreContextValue {
     categoriesCount: number;
     cachedAt: string | null;
   };
-  getAdminAuthHeader: () => Promise<string | null>;
+  getAdminAuthHeader: (forceRefresh?: boolean) => Promise<string | null>;
   dataProvider: 'appwrite';
   resetAllData: () => Promise<void>;
 }
@@ -447,26 +449,64 @@ function sanitizeProductForCloud(product: Product): Product {
 function deduplicateProducts(list: Product[]): Product[] {
   if (!Array.isArray(list)) return [];
   const seenIds = new Set<string>();
-  const seenSkus = new Set<string>();
-  const out: Product[] = [];
+  const uniqueById: Array<{ item: Product; id: string; rawSku: string }> = [];
+  const skuCounts = new Map<string, number>();
+
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const id = String(item.id || item.sku || '').trim();
-    const sku = String(item.sku || item.id || '').trim();
-    if (!id && !sku) continue;
-    if ((id && seenIds.has(id)) || (sku && seenSkus.has(sku))) continue;
-    if (id) seenIds.add(id);
-    if (sku) seenSkus.add(sku);
-    const price = Number(item.price) || 0;
+    const rawSku = String(item.sku || item.id || '').trim();
+    if (!id && !rawSku) continue;
+    const dedupId = id || rawSku;
+    if (seenIds.has(dedupId)) continue;
+    seenIds.add(dedupId);
+    const effectiveSku = rawSku || dedupId;
+    skuCounts.set(effectiveSku, (skuCounts.get(effectiveSku) || 0) + 1);
+    uniqueById.push({ item, id: dedupId, rawSku: effectiveSku });
+  }
+
+  // Reserve SKUs for non-colliding items and for items whose id matches their SKU
+  // so distinct products sharing a SKU (e.g. D-1018 vs NT-TD30OU) both remain visible
+  // with unique storefront routes and cart keys regardless of sort order.
+  const usedSkus = new Set<string>();
+  const resolvedSkus = new Map<string, string>();
+  for (const entry of uniqueById) {
+    if ((skuCounts.get(entry.rawSku) || 0) === 1 || entry.id === entry.rawSku) {
+      if (!usedSkus.has(entry.rawSku)) {
+        resolvedSkus.set(entry.id, entry.rawSku);
+        usedSkus.add(entry.rawSku);
+      }
+    }
+  }
+
+  const out: Product[] = [];
+  for (const entry of uniqueById) {
+    let finalSku = resolvedSkus.get(entry.id);
+    if (!finalSku) {
+      if (!usedSkus.has(entry.rawSku)) {
+        finalSku = entry.rawSku;
+      } else if (!usedSkus.has(entry.id)) {
+        finalSku = entry.id;
+      } else {
+        let n = 2;
+        while (usedSkus.has(`${entry.id}-${n}`)) n += 1;
+        finalSku = `${entry.id}-${n}`;
+      }
+      usedSkus.add(finalSku);
+    }
+
+    const price = Number(entry.item.price) || 0;
     const rawOld =
-      item.oldPrice !== null && item.oldPrice !== undefined && String(item.oldPrice).trim() !== ''
-        ? Number(item.oldPrice)
+      entry.item.oldPrice !== null &&
+      entry.item.oldPrice !== undefined &&
+      String(entry.item.oldPrice).trim() !== ''
+        ? Number(entry.item.oldPrice)
         : NaN;
     out.push({
-      ...item,
-      id: id || sku,
-      sku: sku || id,
-      category: String(item.category || '').trim() || 'headphones',
+      ...entry.item,
+      id: entry.id,
+      sku: finalSku,
+      category: String(entry.item.category || '').trim() || 'headphones',
       oldPrice: Number.isFinite(rawOld) && rawOld > price ? rawOld : null,
     });
   }
@@ -606,6 +646,33 @@ export function StoreProvider({
 
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
   const [isCloudAdmin, setIsCloudAdmin] = useState(false);
+
+  // Active non-admin verified customer UID (empty for guests and admin sessions so
+  // customer-facing "My Orders" never exposes another customer's or store-wide orders).
+  const activeCustomerUid = useMemo(
+    () => (!isCloudAdmin && !adminSession && cloudUser?.emailVerified && cloudUser?.uid ? cloudUser.uid : ''),
+    [isCloudAdmin, adminSession, cloudUser?.emailVerified, cloudUser?.uid],
+  );
+
+  const scopedCustomerOrders = useMemo(() => {
+    const byNo = new Map<string, Order>();
+    for (const ord of customerOrders) {
+      if (!ord || typeof ord !== 'object') continue;
+      const orderUid = String(ord.customerUid || '').trim();
+      if (orderUid) {
+        if (!activeCustomerUid || orderUid !== activeCustomerUid) continue;
+      }
+      const key = String(ord.orderNo || ord.id || '').trim().toUpperCase();
+      if (!key) continue;
+      if (!byNo.has(key)) {
+        byNo.set(key, ord);
+      }
+    }
+    return [...byNo.values()].sort(
+      (a, b) => new Date(b.placedAt).getTime() - new Date(a.placedAt).getTime(),
+    );
+  }, [customerOrders, activeCustomerUid]);
+
   const [ownerStatus] = useState<{
     configured: boolean;
     envLocked: boolean;
@@ -627,6 +694,8 @@ export function StoreProvider({
   });
   const hasCloudSettingsRef = useRef(false);
   const wasOfflineRef = useRef(typeof navigator !== 'undefined' ? !navigator.onLine : false);
+  const serverSessionRef = useRef<{ token: string; expiresAt: number } | null>(null);
+  const serverSessionInFlightRef = useRef<Promise<string | null> | null>(null);
 
   const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>({
     isCloudAdmin: false,
@@ -643,6 +712,7 @@ export function StoreProvider({
     emailPasswordEnabled: true,
     lastSyncedAt: null,
     lastBackupAt: null,
+    catalogSource: cachedCatalogInit ? 'local-cache' : undefined,
   });
 
   const [toast, setToast] = useState<string | null>(null);
@@ -657,12 +727,13 @@ export function StoreProvider({
     writeSessionCache(SESSION_KEYS.favorites, favorites);
   }, [favorites]);
   useEffect(() => {
-    const sanitizedForStorage = customerOrders.map((o) => ({
+    if (!authReady) return;
+    const sanitizedForStorage = scopedCustomerOrders.map((o) => ({
       ...o,
       paymentProof: '', // Never persist receipt images in browser localStorage
     }));
     writeLocalStorageJson(SESSION_KEYS.orders, sanitizedForStorage);
-  }, [customerOrders]);
+  }, [authReady, scopedCustomerOrders]);
   useEffect(() => writeLocalStorageJson(SESSION_KEYS.profile, profile), [profile]);
 
   // Lock in peak local catalog snapshot & clear legacy v1/v2 cache copies
@@ -730,56 +801,51 @@ export function StoreProvider({
     let hasAppliedLiveCloud = false;
     let quotaBackoffUntil = 0;
 
-    const applyEmergencyFallback = async (): Promise<boolean> => {
-      try {
-        const resp = await fetch('/catalog-fallback.json', { cache: 'no-cache' });
-        if (!resp.ok || cancelled || hasAppliedLiveCloud) return false;
-        const fb = (await resp.json()) as {
-          settings?: Partial<StoreSettings>;
-          categories?: Category[];
-          products?: Product[];
-        };
-        if (cancelled || hasAppliedLiveCloud) return false;
-        const fbSettings = fb.settings ? { ...initialSettings, ...fb.settings } : null;
-        const fbCats = Array.isArray(fb.categories)
-          ? [...fb.categories].sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
-          : [];
-        const fbProds = Array.isArray(fb.products)
-          ? sortProductsNewestFirst(deduplicateProducts(fb.products))
-          : [];
-        if (!fbProds.length && !fbCats.length && !fbSettings) return false;
-        if (fbSettings && !hasCloudSettingsRef.current) {
-          setSettings((prev) => ({ ...prev, ...fbSettings }));
-        }
-        if (fbCats.length) {
-          setCategories((prev) => (prev.length > 0 ? prev : fbCats));
-        }
-        if (fbProds.length) {
-          setProducts((prev) => (prev.length > 0 ? prev : fbProds));
-        }
-        setCloudSyncState((prev) => ({
-          ...prev,
-          cloudLoaded: true,
-          fromCache: true,
-          hasCloudSettings: prev.hasCloudSettings || Boolean(fbSettings),
-        }));
-        return fbProds.length > 0;
-      } catch {
-        return false;
-      }
+    let lastOfflineNoticeAt = 0;
+    const notifyAppwriteUnavailable = () => {
+      if (cancelled) return;
+      const now = Date.now();
+      if (now - lastOfflineNoticeAt < 30_000) return;
+      lastOfflineNoticeAt = now;
+      notify('تعذّر الاتصال بخادم Appwrite — يتم عرض آخر نسخة محفوظة للقراءة فقط');
     };
 
-    const applyServerPublicFallback = async (): Promise<boolean> => {
+    const applyServerPublicFallback = async (force = false): Promise<boolean> => {
       try {
-        const resp = await fetch('/api/store/public', { cache: 'no-store' });
-        if (!resp.ok || cancelled || hasAppliedLiveCloud) return false;
+        const localMeta = readCatalogMeta();
+        const formatUpgrading = (localMeta?.cacheFormat || 1) < CATALOG_CACHE_FORMAT;
+        const headers: Record<string, string> = {};
+        if (localMeta?.etag && !formatUpgrading) {
+          headers['If-None-Match'] = localMeta.etag;
+        }
+        const resp = await fetch('/api/store/public', {
+          cache: formatUpgrading ? 'no-cache' : 'default',
+          headers,
+        });
+        if (resp.status === 304) {
+          if (cancelled) return true;
+          setCloudSyncState((prev) => ({
+            ...prev,
+            cloudLoaded: true,
+            fromCache: false,
+            syncing: false,
+            catalogSource: 'appwrite-cache',
+          }));
+          return true;
+        }
+        if (!resp.ok || cancelled || (!force && hasAppliedLiveCloud)) return false;
+        const responseEtag = resp.headers.get('ETag') || undefined;
         const data = (await resp.json()) as {
+          source?: 'appwrite-live' | 'appwrite-cache' | 'offline-fallback';
+          quotaExceeded?: boolean;
+          lastSyncedAt?: string;
+          updatedAt?: string;
           settings?: Partial<StoreSettings>;
           categories?: Category[];
           products?: Product[];
           cacheVersion?: number;
         };
-        if (cancelled || hasAppliedLiveCloud) return false;
+        if (cancelled || (!force && hasAppliedLiveCloud)) return false;
         const srvSettings = data.settings ? { ...initialSettings, ...data.settings } : null;
         const srvCats = Array.isArray(data.categories)
           ? [...data.categories].sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
@@ -788,7 +854,8 @@ export function StoreProvider({
           ? sortProductsNewestFirst(deduplicateProducts(data.products))
           : [];
         if (!srvProds.length && !srvCats.length && !srvSettings) return false;
-        if (srvSettings && !hasCloudSettingsRef.current) {
+        const isAppwriteBacked = data.source === 'appwrite-live' || data.source === 'appwrite-cache';
+        if (srvSettings) {
           hasCloudSettingsRef.current = true;
           setSettings(srvSettings);
         }
@@ -798,22 +865,35 @@ export function StoreProvider({
         if (srvProds.length) {
           setProducts(srvProds);
         }
+        serverCatalogRef.current = {
+          settings: srvSettings || serverCatalogRef.current.settings,
+          categories: srvCats.length ? srvCats : serverCatalogRef.current.categories,
+          products: srvProds.length ? srvProds : serverCatalogRef.current.products,
+        };
+        const syncedAt = data.lastSyncedAt || data.updatedAt || new Date().toISOString();
         void writeMultiLevelCatalogCache(
           {
-            settings: srvSettings || serverCatalogRef.current.settings,
-            categories: srvCats.length ? srvCats : serverCatalogRef.current.categories,
-            products: srvProds,
+            settings: serverCatalogRef.current.settings,
+            categories: serverCatalogRef.current.categories,
+            products: serverCatalogRef.current.products,
           },
-          { serverVersion: data.cacheVersion },
+          {
+            serverVersion: data.cacheVersion,
+            etag: responseEtag,
+            updatedAt: syncedAt,
+          },
         );
         setCloudSyncState((prev) => ({
           ...prev,
           cloudLoaded: true,
-          fromCache: true,
+          fromCache: !isAppwriteBacked,
+          syncing: false,
+          quotaExceeded: Boolean(data.quotaExceeded),
+          catalogSource: data.source || 'appwrite-cache',
           hasCloudSettings: Boolean(serverCatalogRef.current.settings || srvSettings),
-          cloudProductsCount: Math.max(prev.cloudProductsCount, srvProds.length),
-          cloudCategoriesCount: Math.max(prev.cloudCategoriesCount, srvCats.length),
-          lastSyncedAt: new Date().toISOString(),
+          cloudProductsCount: srvProds.length,
+          cloudCategoriesCount: srvCats.length,
+          lastSyncedAt: syncedAt,
         }));
         return srvProds.length > 0;
       } catch {
@@ -891,6 +971,7 @@ export function StoreProvider({
         cloudProductsCount: res.products.length || serverCatalogRef.current.products.length,
         cloudCategoriesCount: res.categories.length || serverCatalogRef.current.categories.length,
         lastSyncedAt: new Date().toISOString(),
+        catalogSource: 'appwrite-live',
       }));
     };
 
@@ -908,32 +989,40 @@ export function StoreProvider({
           setCloudSyncState((prev) => ({ ...prev, quotaExceeded: false, syncing: false }));
           return;
         }
-        // Appwrite returned empty — try server copy, then emergency offline fallback
+        // Appwrite returned empty — check Appwrite-backed server snapshot only (never static public fallback JSON)
         const serverOk = await applyServerPublicFallback();
         if (!serverOk && !cancelled) {
-          await applyEmergencyFallback();
+          notifyAppwriteUnavailable();
         }
         if (!cancelled) {
-          setCloudSyncState((prev) => ({ ...prev, cloudLoaded: true, syncing: false }));
+          setCloudSyncState((prev) => ({
+            ...prev,
+            cloudLoaded: true,
+            fromCache: !serverOk,
+            catalogSource: serverOk ? prev.catalogSource : 'offline-fallback',
+            syncing: false,
+          }));
         }
       } catch (err) {
         const quotaHit = isAppwriteBandwidthOrQuotaError(err);
         if (quotaHit) {
           quotaBackoffUntil = Date.now() + 15 * 60 * 1000;
         }
-        // Keep existing L1/L2/L3 cached copy intact when Appwrite errors or exceeds quota;
-        // only consult emergency fallbacks if we still have zero products displayed.
+        // Keep existing L1/L2/L3 cached copy intact (read-only) when Appwrite errors or exceeds quota;
+        // check Appwrite-backed server endpoint if we still have zero products displayed.
+        let recovered = false;
         if (serverCatalogRef.current.products.length === 0) {
-          const serverOk = await applyServerPublicFallback();
-          if (!serverOk) {
-            await applyEmergencyFallback();
-          }
+          recovered = await applyServerPublicFallback();
+        }
+        if (!recovered) {
+          notifyAppwriteUnavailable();
         }
         if (!cancelled) {
           setCloudSyncState((prev) => ({
             ...prev,
             cloudLoaded: true,
             fromCache: true,
+            catalogSource: 'offline-fallback',
             syncing: false,
             quotaExceeded: quotaHit || prev.quotaExceeded,
           }));
@@ -941,74 +1030,23 @@ export function StoreProvider({
       }
     };
 
-    const applyStaticPublicCatalog = async (knownServerVersion?: number): Promise<boolean> => {
-      try {
-        const versionParam = knownServerVersion ? `?v=${knownServerVersion}` : '';
-        const resp = await fetch(`/catalog-fallback.json${versionParam}`, { cache: 'no-store' });
-        if (!resp.ok || cancelled) return false;
-        const fb = (await resp.json()) as {
-          settings?: Partial<StoreSettings>;
-          categories?: Category[];
-          products?: Product[];
-          exportedAt?: string;
-        };
-        if (cancelled) return false;
-        const fbSettings = fb.settings ? { ...initialSettings, ...fb.settings } : null;
-        const fbCats = Array.isArray(fb.categories)
-          ? [...fb.categories].sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
-          : [];
-        const fbProds = Array.isArray(fb.products)
-          ? sortProductsNewestFirst(deduplicateProducts(fb.products))
-          : [];
-        if (!fbProds.length && !fbCats.length && !fbSettings) return false;
-        if (fbSettings) {
-          hasCloudSettingsRef.current = true;
-          setSettings(fbSettings);
-        }
-        if (fbCats.length) setCategories(fbCats);
-        if (fbProds.length) setProducts(fbProds);
-        serverCatalogRef.current = {
-          settings: fbSettings || serverCatalogRef.current.settings,
-          categories: fbCats.length ? fbCats : serverCatalogRef.current.categories,
-          products: fbProds.length ? fbProds : serverCatalogRef.current.products,
-        };
-        const syncedAt = fb.exportedAt || new Date().toISOString();
-        void writeMultiLevelCatalogCache(
-          {
-            settings: serverCatalogRef.current.settings,
-            categories: serverCatalogRef.current.categories,
-            products: serverCatalogRef.current.products,
-          },
-          {
-            serverVersion: knownServerVersion,
-            updatedAt: syncedAt,
-            reason: 'manual',
-          },
-        );
-        setCloudSyncState((prev) => ({
-          ...prev,
-          cloudLoaded: true,
-          fromCache: false,
-          syncing: false,
-          quotaExceeded: false,
-          hasCloudSettings: Boolean(fbSettings || serverCatalogRef.current.settings),
-          cloudProductsCount: fbProds.length,
-          cloudCategoriesCount: fbCats.length,
-          lastSyncedAt: syncedAt,
-        }));
-        return fbProds.length > 0;
-      } catch {
-        return false;
-      }
-    };
-
     const bootstrapCatalog = async () => {
-      // Static-first storefront: serve bundled /catalog-fallback.json + local /store-images/*
-      // so public visits consume ZERO Appwrite Database Reads or Storage Bandwidth.
+      // Public storefront: hydrate instantly from last valid L1/L2/L3 cache (read-only), then
+      // always sync from Appwrite-backed /api/store/public (never /catalog-fallback.json).
       if (mode !== 'admin') {
+        let localForceVer = 0;
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localForceVer = Number(localStorage.getItem('newtech_cache_version') || 0) || 0;
+          }
+        } catch {
+          localForceVer = 0;
+        }
         const cached = await readMultiLevelCatalogCache();
         if (cancelled) return;
-        if (cached && (cached.products.length > 0 || cached.categories.length > 0)) {
+        const cachedVer = Number(cached?.version || 0) || 0;
+        const cacheIsFreshAgainstAdmin = !localForceVer || (cached?.updatedAt ? new Date(cached.updatedAt).getTime() >= localForceVer : cachedVer >= localForceVer);
+        if (cacheIsFreshAgainstAdmin && cached && (cached.products.length > 0 || cached.categories.length > 0)) {
           if (cached.settings && !hasCloudSettingsRef.current) {
             setSettings((prev) => ({ ...prev, ...cached.settings }));
           }
@@ -1019,20 +1057,52 @@ export function StoreProvider({
             const sorted = sortProductsNewestFirst(deduplicateProducts(cached.products));
             setProducts((prev) => (prev.length >= sorted.length ? prev : sorted));
           }
+          serverCatalogRef.current = {
+            settings: cached.settings || serverCatalogRef.current.settings,
+            categories: cached.categories.length ? cached.categories : serverCatalogRef.current.categories,
+            products: cached.products.length ? cached.products : serverCatalogRef.current.products,
+          };
           setCloudSyncState((prev) => ({
             ...prev,
             cloudLoaded: true,
             fromCache: true,
+            catalogSource: 'local-cache',
             hasCloudSettings: prev.hasCloudSettings || Boolean(cached.settings),
             cloudProductsCount: Math.max(prev.cloudProductsCount, cached.products.length),
             cloudCategoriesCount: Math.max(prev.cloudCategoriesCount, cached.categories.length),
           }));
+
+          // Check lightweight /api/store/cache-version first before downloading /api/store/public
+          const localMeta = readCatalogMeta();
+          const remoteVer = await checkServerCacheVersion(true);
+          if (cancelled) return;
+          const evalState = evaluateCatalogFreshness(cached, remoteVer?.version);
+          if (
+            remoteVer &&
+            localMeta?.serverVersion &&
+            remoteVer.version === localMeta.serverVersion &&
+            evalState.state === 'fresh'
+          ) {
+            setCloudSyncState((prev) => ({
+              ...prev,
+              cloudLoaded: true,
+              fromCache: false,
+              syncing: false,
+              catalogSource: 'appwrite-cache',
+            }));
+            return;
+          }
         }
-        const remoteVer = await checkServerCacheVersion(true);
-        if (cancelled) return;
-        const ok = await applyStaticPublicCatalog(remoteVer?.version);
-        if (!ok && !cancelled && serverCatalogRef.current.products.length === 0) {
-          await applyServerPublicFallback();
+        const ok = await applyServerPublicFallback(true);
+        if (!ok && !cancelled) {
+          notifyAppwriteUnavailable();
+          setCloudSyncState((prev) => ({
+            ...prev,
+            cloudLoaded: true,
+            fromCache: true,
+            syncing: false,
+            catalogSource: 'offline-fallback',
+          }));
         }
         return;
       }
@@ -1069,25 +1139,42 @@ export function StoreProvider({
 
       const remoteVer = await checkServerCacheVersion(true);
       if (cancelled) return;
-      await fetchLiveFromAppwrite(remoteVer?.version);
+      const localAdminMeta = readCatalogMeta();
+      const adminEval = evaluateCatalogFreshness(cached, remoteVer?.version);
+      if (
+        cached &&
+        cached.products.length > 0 &&
+        remoteVer &&
+        localAdminMeta?.serverVersion &&
+        remoteVer.version === localAdminMeta.serverVersion &&
+        adminEval.state === 'fresh'
+      ) {
+        // AdminPage already loads authoritative catalog via warm /api/admin/catalog; avoid duplicate full scan
+        return;
+      }
+      await applyServerPublicFallback(true);
     };
 
     void bootstrapCatalog();
 
     if (mode !== 'admin') {
-      const refreshStaticFromServer = async (_reason?: CacheInvalidationReason, version?: number) => {
+      const refreshStoreFromServer = async (_reason?: CacheInvalidationReason, _version?: number) => {
         if (cancelled) return;
-        const resolvedVer = version ?? (await checkServerCacheVersion(true))?.version;
-        const ok = await applyStaticPublicCatalog(resolvedVer);
+        const ok = await applyServerPublicFallback(true);
         if (!ok && !cancelled) {
-          await applyServerPublicFallback();
+          notifyAppwriteUnavailable();
+          setCloudSyncState((prev) => ({
+            ...prev,
+            fromCache: true,
+            catalogSource: 'offline-fallback',
+          }));
         }
       };
       const unsubStaticSync = subscribeAppwriteCatalog({
-        onSettingsChanged: () => void refreshStaticFromServer('settings-updated'),
-        onCategoriesChanged: () => void refreshStaticFromServer('category-updated'),
-        onProductsChanged: () => void refreshStaticFromServer('product-updated'),
-        onCacheInvalidated: (reason, version) => void refreshStaticFromServer(reason, version),
+        onSettingsChanged: () => void refreshStoreFromServer('settings-updated'),
+        onCategoriesChanged: () => void refreshStoreFromServer('category-updated'),
+        onProductsChanged: () => void refreshStoreFromServer('product-updated'),
+        onCacheInvalidated: (reason, version) => void refreshStoreFromServer(reason, version),
       });
       return () => {
         cancelled = true;
@@ -1099,7 +1186,9 @@ export function StoreProvider({
       if (reason) {
         markLocalCacheStale(reason);
       }
-      void fetchLiveFromAppwrite(version);
+      // Pull from server warm cache / ETag instead of forcing a duplicate client-side Appwrite full scan
+      void applyServerPublicFallback(true);
+      void version;
     };
 
     const unsubRealtime = subscribeAppwriteCatalog({
@@ -1155,14 +1244,89 @@ export function StoreProvider({
     };
   }, []);
 
-  const getAdminAuthHeader = useCallback(async (): Promise<string | null> => {
+  const clearServerSessionToken = useCallback(() => {
+    serverSessionRef.current = null;
+    serverSessionInFlightRef.current = null;
+  }, []);
+
+  const exchangeJwtForServerSession = useCallback(async (jwt: string): Promise<string | null> => {
+    if (!jwt) return null;
+    if (serverSessionInFlightRef.current) return serverSessionInFlightRef.current;
+    const p = (async () => {
+      try {
+        const resp = await fetch('/api/auth/session', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer aw:${jwt}`,
+          },
+          cache: 'no-store',
+        });
+        if (!resp.ok) return null;
+        const data = (await resp.json().catch(() => null)) as {
+          token?: string;
+          expiresAt?: number;
+        } | null;
+        if (!data?.token) return null;
+        serverSessionRef.current = {
+          token: data.token,
+          expiresAt:
+            typeof data.expiresAt === 'number' && data.expiresAt > Date.now()
+              ? data.expiresAt - 60_000
+              : Date.now() + 11 * 60 * 60 * 1000,
+        };
+        return data.token;
+      } catch {
+        return null;
+      } finally {
+        serverSessionInFlightRef.current = null;
+      }
+    })();
+    serverSessionInFlightRef.current = p;
+    return p;
+  }, []);
+
+  // Exchange active Appwrite admin session for an in-memory same-origin signed token
+  useEffect(() => {
+    if (!authReady || !isCloudAdmin || !adminSession) {
+      return;
+    }
+    if (serverSessionRef.current && serverSessionRef.current.expiresAt > Date.now()) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const jwt = await createAppwriteJWT(false);
+        if (!cancelled && jwt) {
+          await exchangeJwtForServerSession(jwt);
+        }
+      } catch {
+        // Handled lazily by getAdminAuthHeader on next admin request
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, isCloudAdmin, adminSession, exchangeJwtForServerSession]);
+
+  const getAdminAuthHeader = useCallback(async (forceRefresh = false): Promise<string | null> => {
+    if (!forceRefresh && serverSessionRef.current && serverSessionRef.current.expiresAt > Date.now()) {
+      return `Bearer ${serverSessionRef.current.token}`;
+    }
+    if (forceRefresh) {
+      clearServerSessionToken();
+    }
     try {
-      const jwt = await createAppwriteJWT();
+      const jwt = await createAppwriteJWT(forceRefresh);
+      const exchanged = await exchangeJwtForServerSession(jwt);
+      if (exchanged) {
+        return `Bearer ${exchanged}`;
+      }
       return `Bearer aw:${jwt}`;
     } catch {
       return null;
     }
-  }, []);
+  }, [clearServerSessionToken, exchangeJwtForServerSession]);
 
   const applyLocalOverridesSnapshot = useCallback(
     (payload: {
@@ -1230,7 +1394,7 @@ export function StoreProvider({
   );
 
   const refreshLocalOverrides = useCallback(async () => {
-    if (mode !== 'admin' || !isCloudAdmin) return;
+    if (!isCloudAdmin) return;
     try {
       const authHeader = await getAdminAuthHeader();
       if (!authHeader) return;
@@ -1251,11 +1415,10 @@ export function StoreProvider({
     } catch {
       // ignore if offline
     }
-  }, [mode, isCloudAdmin, getAdminAuthHeader, applyLocalOverridesSnapshot]);
+  }, [isCloudAdmin, getAdminAuthHeader, applyLocalOverridesSnapshot]);
 
   const refreshAdminLists = useCallback(async () => {
     if (!isCloudAdmin) return;
-    void refreshLocalOverrides();
     try {
       const overview = await fetchAppwriteAdminOverview();
       setAdminOrders(overview.orders);
@@ -1296,6 +1459,16 @@ export function StoreProvider({
     }
   }, [isCloudAdmin, adminSession?.role, getAdminAuthHeader, refreshLocalOverrides]);
 
+  const refreshAdminOrdersOnly = useCallback(async () => {
+    if (!isCloudAdmin) return;
+    try {
+      const nextOrders = await fetchAppwriteOrdersOnly();
+      setAdminOrders(nextOrders);
+    } catch {
+      // ignore transient network errors
+    }
+  }, [isCloudAdmin]);
+
   useEffect(() => {
     if (!authReady || !isCloudAdmin || !adminSession) {
       setAdminOrders([]);
@@ -1308,28 +1481,36 @@ export function StoreProvider({
     }
 
     void refreshAdminLists();
+    void getAdminAuthHeader().then((hdr) => flushPendingVersionSync(hdr));
 
     const unsubAppwriteOrders = subscribeAppwriteCatalog({
       onSettingsChanged: () => {},
       onCategoriesChanged: () => {},
       onProductsChanged: () => {},
       onOrdersChanged: () => {
-        void refreshAdminLists();
+        // Poll ONLY orders collection every 30s — avoids scanning manager_emails & admin_users
+        void refreshAdminOrdersOnly();
       },
     });
     return () => unsubAppwriteOrders();
-  }, [authReady, isCloudAdmin, adminSession, refreshAdminLists]);
+  }, [authReady, isCloudAdmin, adminSession, refreshAdminLists, refreshAdminOrdersOnly, getAdminAuthHeader]);
 
   useEffect(() => {
-    if (!authReady || !cloudUser?.emailVerified || isCloudAdmin) return;
+    if (!authReady || !activeCustomerUid) return;
     let cancelled = false;
-    fetchAppwriteCustomerOrders(cloudUser.uid)
+    fetchAppwriteCustomerOrders(activeCustomerUid)
       .then((list) => {
-        if (cancelled || !list.length) return;
+        const verifiedMine = list.filter((o) => String(o.customerUid || '').trim() === activeCustomerUid);
+        if (cancelled || !verifiedMine.length) return;
         setCustomerOrders((prev) => {
           const map = new Map<string, Order>();
-          prev.forEach((o) => map.set(o.orderNo, o));
-          list.forEach((o) => map.set(o.orderNo, o));
+          for (const o of prev) {
+            const uid = String(o.customerUid || '').trim();
+            if (!uid || uid === activeCustomerUid) {
+              map.set(o.orderNo, o);
+            }
+          }
+          verifiedMine.forEach((o) => map.set(o.orderNo, o));
           return [...map.values()].sort(
             (a, b) => new Date(b.placedAt).getTime() - new Date(a.placedAt).getTime(),
           );
@@ -1339,7 +1520,7 @@ export function StoreProvider({
     return () => {
       cancelled = true;
     };
-  }, [authReady, cloudUser?.uid, cloudUser?.emailVerified, isCloudAdmin]);
+  }, [authReady, activeCustomerUid]);
 
   const sortedCategories = useMemo(
     () => [...categories].sort((a, b) => Number(a.order || 0) - Number(b.order || 0)),
@@ -1367,9 +1548,9 @@ export function StoreProvider({
 
   const addToCart = useCallback(
     (product: Product, qty = 1) => {
-      const latestMatch = products.find(
-        (p) => p.sku === product.sku || p.id === product.id,
-      );
+      const latestMatch =
+        products.find((p) => p.id === product.id) ||
+        products.find((p) => p.sku === product.sku);
       if (product.outOfStock || latestMatch?.outOfStock) {
         notify('نفد مخزون هذا المنتج حاليًا ولا يمكن إضافته إلى السلة');
         return;
@@ -1770,10 +1951,20 @@ export function StoreProvider({
     ],
   );
 
-  // --- Strict Appwrite Cloud Auth Admin Login ---
+  // --- Unified Admin Login (Appwrite Cloud Auth primary + verified server session exchange) ---
   const loginOwner = useCallback(async (username: string, password: string) => {
+    clearServerSessionToken();
+    let appwriteErr: unknown = null;
     try {
       const session = await loginAppwriteAdminCredentials(username, password);
+      try {
+        const jwt = await createAppwriteJWT(true);
+        if (jwt) {
+          await exchangeJwtForServerSession(jwt);
+        }
+      } catch {
+        // Retry lazily via getAdminAuthHeader if Appwrite JWT creation hiccups
+      }
       setIsCloudAdmin(true);
       setCloudSyncState((prev) => ({ ...prev, isCloudAdmin: true, emailPasswordEnabled: true }));
       setAdminSession(session);
@@ -1783,10 +1974,54 @@ export function StoreProvider({
         displayName: session.username || session.email || '',
         emailVerified: true,
       });
+      return;
     } catch (err) {
-      throw new Error(formatAppwriteErrorForUser(err, 'تعذّر تسجيل الدخول إلى لوحة التحكم'));
+      appwriteErr = err;
     }
-  }, []);
+
+    // Fallback strictly verifies OWNER_USERNAME / OWNER_PASSWORD on the server (rate-limited, constant-time)
+    try {
+      const resp = await fetch('/api/owner/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+        cache: 'no-store',
+      });
+      if (resp.ok) {
+        const data = (await resp.json().catch(() => null)) as {
+          token?: string;
+          username?: string;
+          role?: 'owner' | 'manager';
+        } | null;
+        if (data?.token) {
+          serverSessionRef.current = {
+            token: data.token,
+            expiresAt: Date.now() + 11 * 60 * 60 * 1000,
+          };
+          const resolvedRole = data.role === 'owner' ? 'owner' : 'manager';
+          setIsCloudAdmin(true);
+          setCloudSyncState((prev) => ({ ...prev, isCloudAdmin: true, emailPasswordEnabled: true }));
+          setAdminSession({
+            role: resolvedRole,
+            username: data.username || username,
+            email: username.includes('@') ? username : '',
+            via: 'credentials',
+          });
+          setCloudUser({
+            uid: '',
+            email: username.includes('@') ? username : '',
+            displayName: data.username || username,
+            emailVerified: true,
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fall through to report the original Appwrite error
+    }
+
+    throw new Error(formatAppwriteErrorForUser(appwriteErr, 'تعذّر تسجيل الدخول إلى لوحة التحكم'));
+  }, [clearServerSessionToken, exchangeJwtForServerSession]);
 
   const bootstrapOwner = useCallback(
     async (username: string, password: string) => {
@@ -1797,23 +2032,88 @@ export function StoreProvider({
 
   const updateOwnerCredentials = useCallback(
     async (currentPassword: string | undefined, newUsername: string, newPassword: string) => {
-      if (adminSession?.role !== 'owner') {
-        throw new Error('هذا الإجراء متاح لمالك المتجر فقط');
+      if (!adminSession) {
+        throw new Error('يجب تسجيل الدخول كمسؤول أولًا');
       }
-      const cleanUser = newUsername.trim();
+      const cleanUser = (newUsername || adminSession.username || adminSession.email || '').trim();
       const targetEmail = usernameToAppwriteAdminEmail(cleanUser);
       if (cleanUser.length < 3 || newPassword.length < 8 || !targetEmail) {
         throw new Error('اسم المستخدم 3 أحرف على الأقل وكلمة المرور 8 أحرف على الأقل');
       }
-      if (adminSession.via === 'credentials' && currentPassword) {
-        await appwriteAccount.updatePassword(newPassword, currentPassword);
+
+      if (adminSession.uid) {
+        if (!currentPassword) {
+          throw new Error('أدخل كلمة المرور الحالية لتأكيد تغيير كلمة المرور');
+        }
+        try {
+          await appwriteAccount.updatePassword(newPassword, currentPassword);
+        } catch (err) {
+          throw new Error(formatAppwriteErrorForUser(err, 'كلمة المرور الحالية غير صحيحة أو تعذّر تحديث كلمة المرور'));
+        }
+        if (cleanUser && cleanUser !== adminSession.username) {
+          await appwriteAccount.updateName(cleanUser).catch(() => {});
+        }
+        if (adminSession.role === 'owner') {
+          try {
+            const authHeader = await getAdminAuthHeader();
+            if (authHeader) {
+              const credResp = await fetch('/api/owner/credentials', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+                body: JSON.stringify({ currentPassword, newUsername: cleanUser, newPassword }),
+              });
+              const credData = (await credResp.json().catch(() => null)) as { token?: string; username?: string } | null;
+              if (credResp.ok && credData?.token && serverSessionRef.current) {
+                serverSessionRef.current = {
+                  token: credData.token,
+                  expiresAt: Date.now() + 11 * 60 * 60 * 1000,
+                };
+              }
+            }
+          } catch {
+            // Appwrite password update already succeeded cleanly
+          }
+        }
+        setAdminSession((prev) => (prev ? { ...prev, username: cleanUser } : prev));
         return;
+      }
+
+      if (adminSession.role !== 'owner') {
+        throw new Error('هذا الإجراء متاح لمالك المتجر فقط');
       }
       const authHeader = await getAdminAuthHeader();
       if (!authHeader) throw new Error('تعذّر التحقق من جلسة المالك');
-      const resp = await fetch('/api/appwrite/admin-users', {
+
+      const credResp = await fetch('/api/owner/credentials', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+        body: JSON.stringify({
+          currentPassword: currentPassword || '',
+          newUsername: cleanUser,
+          newPassword,
+        }),
+      });
+      const credData = (await credResp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        token?: string;
+        username?: string;
+        error?: string;
+      };
+      if (!credResp.ok) {
+        throw new Error(credData.error || 'تعذّر تحديث كلمة مرور الدخول');
+      }
+      if (credData.token) {
+        serverSessionRef.current = {
+          token: credData.token,
+          expiresAt: Date.now() + 11 * 60 * 60 * 1000,
+        };
+      }
+
+      // Best-effort sync to Appwrite Admin user as well
+      const freshAuth = credData.token ? `Bearer ${credData.token}` : authHeader;
+      await fetch('/api/appwrite/admin-users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: freshAuth },
         body: JSON.stringify({
           username: cleanUser,
           email: targetEmail,
@@ -1821,15 +2121,15 @@ export function StoreProvider({
           name: cleanUser,
           role: 'owner',
         }),
-      });
-      const data = (await resp.json().catch(() => ({}))) as { error?: string };
-      if (!resp.ok) throw new Error(data.error || 'تعذّر حفظ بيانات المالك في Appwrite');
-      setAdminSession((prev) => (prev ? { ...prev, username: cleanUser } : prev));
+      }).catch(() => {});
+
+      setAdminSession((prev) => (prev ? { ...prev, username: credData.username || cleanUser } : prev));
     },
     [adminSession, getAdminAuthHeader],
   );
 
   const logoutAdmin = useCallback(async () => {
+    clearServerSessionToken();
     clearRoleCache();
     await logoutAppwriteSession();
     setCloudUser(null);
@@ -1838,21 +2138,69 @@ export function StoreProvider({
     setAdminOrders([]);
     setManagers([]);
     setCredentialManagers([]);
-  }, []);
+  }, [clearServerSessionToken]);
 
   const placeOrder = useCallback(
     async (order: Order) => {
-      const verifiedUid = cloudUser?.emailVerified ? cloudUser.uid : '';
+      const verifiedUid = activeCustomerUid;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (verifiedUid) {
+        try {
+          const jwt = await createAppwriteJWT();
+          if (jwt) headers.Authorization = `Bearer aw:${jwt}`;
+        } catch {
+          // Guest or expired JWT still places order cleanly; verifiedUid stays empty if JWT absent
+        }
+      }
+
+      const resp = await fetch('/api/orders', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orderNo: order.orderNo,
+          items: order.items.map((item) => ({
+            sku: item.sku,
+            qty: item.qty,
+          })),
+          deliveryKey: order.deliveryKey,
+          deliveryLabel: order.deliveryLabel,
+          deliveryDays: order.deliveryDays,
+          customer: order.customer,
+          payment: order.payment,
+          paymentLabel: order.paymentLabel,
+          paymentRef: order.paymentRef,
+          paymentProof: order.paymentProof,
+        }),
+      });
+
+      const data = (await resp.json().catch(() => null)) as {
+        tracking?: OrderTrackingInfo;
+        error?: string;
+      } | null;
+
+      if (!resp.ok || !data?.tracking) {
+        throw new Error(data?.error || `تعذّر حفظ الطلب (${resp.status})`);
+      }
+
       const orderWithStatus: Order = {
         ...order,
+        orderNo: data.tracking.orderNo || order.orderNo,
         customerUid: verifiedUid,
-        paymentVerified: false,
-        status: 'pending',
+        subtotal: Number(data.tracking.subtotal) || order.subtotal,
+        delivery: Number(data.tracking.delivery) ?? order.delivery,
+        total: Number(data.tracking.total) || order.total,
+        deliveryLabel: data.tracking.deliveryLabel || order.deliveryLabel,
+        deliveryDays: data.tracking.deliveryDays || order.deliveryDays,
+        paymentVerified: Boolean(data.tracking.paymentVerified),
+        status: data.tracking.status || 'pending',
+        placedAt: data.tracking.placedAt || order.placedAt,
+        updatedAt: data.tracking.updatedAt || order.updatedAt,
       };
-      await placeAppwriteOrder(orderWithStatus);
       setCustomerOrders((prev) => [orderWithStatus, ...prev]);
     },
-    [cloudUser?.emailVerified, cloudUser?.uid],
+    [activeCustomerUid],
   );
 
   const trackOrderById = useCallback(
@@ -1861,14 +2209,18 @@ export function StoreProvider({
       if (!orderNo) return null;
 
       const cleanPhone = String(verificationPhone || '').replace(/\D/g, '');
-      const localMatch = customerOrders.find((o) => o.orderNo.toUpperCase() === orderNo);
+      const localMatch = scopedCustomerOrders.find((o) => o.orderNo.toUpperCase() === orderNo);
       const headerPhone = cleanPhone || String(localMatch?.customer?.phone || '').replace(/\D/g, '');
 
       try {
         const headers: Record<string, string> = {};
-        if (cloudUser?.emailVerified || isCloudAdmin) {
-          const authHeader = await getAdminAuthHeader();
-          if (authHeader) headers.Authorization = authHeader;
+        if (activeCustomerUid) {
+          try {
+            const jwt = await createAppwriteJWT();
+            if (jwt) headers.Authorization = `Bearer aw:${jwt}`;
+          } catch {
+            // Fall back to phone header verification for guest orders
+          }
         }
         if (headerPhone) {
           headers['x-order-phone'] = headerPhone;
@@ -1891,7 +2243,7 @@ export function StoreProvider({
       if (localMatch) {
         const localPhone = String(localMatch.customer?.phone || '').replace(/\D/g, '');
         const ownsLocally =
-          (cloudUser?.emailVerified && localMatch.customerUid === cloudUser.uid) ||
+          (activeCustomerUid !== '' && localMatch.customerUid === activeCustomerUid) ||
           !cleanPhone ||
           (localPhone.length >= 7 &&
             cleanPhone.length >= 7 &&
@@ -1921,7 +2273,7 @@ export function StoreProvider({
 
       return null;
     },
-    [customerOrders, cloudUser?.emailVerified, cloudUser?.uid, isCloudAdmin, getAdminAuthHeader],
+    [scopedCustomerOrders, activeCustomerUid],
   );
 
   const updateOrder = useCallback(
@@ -1945,16 +2297,33 @@ export function StoreProvider({
 
   const cancelCustomerOrder = useCallback(
     async (order: Order) => {
-      if (order.status !== 'new' && order.status !== 'preparing') {
+      if (order.status !== 'pending' && order.status !== 'new' && order.status !== 'preparing') {
         throw new Error('لا يمكن إلغاء الطلب بعد شحنه أو إتمامه');
       }
       const orderNo = (order.orderNo || order.id).toUpperCase();
       const updatedAt = new Date().toISOString();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (activeCustomerUid) {
+        try {
+          const jwt = await createAppwriteJWT();
+          if (jwt) headers.Authorization = `Bearer aw:${jwt}`;
+        } catch {
+          // ignore
+        }
+      }
+      const cleanPhone = String(order.customer?.phone || '').replace(/\D/g, '');
+      if (cleanPhone) {
+        headers['x-order-phone'] = cleanPhone;
+      }
 
-      if (cloudUser?.emailVerified && order.customerUid === cloudUser.uid) {
-        await updateAppwriteOrder(orderNo, { status: 'cancelled' });
-      } else {
-        throw new Error('يرجى التواصل مع خدمة العملاء عبر واتساب لإلغاء الطلب');
+      const resp = await fetch(`/api/orders/${encodeURIComponent(orderNo)}/cancel`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ phone: cleanPhone }),
+      });
+      const data = (await resp.json().catch(() => null)) as { error?: string } | null;
+      if (!resp.ok) {
+        throw new Error(data?.error || 'تعذّر إلغاء الطلب حاليًا');
       }
 
       setCustomerOrders((prev) =>
@@ -1964,16 +2333,18 @@ export function StoreProvider({
             : o,
         ),
       );
-      setAdminOrders((prev) =>
-        prev.map((o) =>
-          o.orderNo.toUpperCase() === orderNo || o.id === order.id
-            ? { ...o, status: 'cancelled', updatedAt }
-            : o,
-        ),
-      );
+      if (isCloudAdmin) {
+        setAdminOrders((prev) =>
+          prev.map((o) =>
+            o.orderNo.toUpperCase() === orderNo || o.id === order.id
+              ? { ...o, status: 'cancelled', updatedAt }
+              : o,
+          ),
+        );
+      }
       notify(`تم إلغاء الطلب ${orderNo}`);
     },
-    [notify, cloudUser?.uid, cloudUser?.emailVerified],
+    [notify, activeCustomerUid, isCloudAdmin],
   );
 
   const deleteOrder = useCallback(
@@ -1983,19 +2354,19 @@ export function StoreProvider({
       if (actor === 'owner') {
         if (!isCloudAdmin) throw new Error('يجب تسجيل الدخول كمالك سحابي لحذف الطلب');
         await deleteAppwriteOrder(orderNo);
-      } else if (cloudUser?.emailVerified && order.customerUid === cloudUser.uid) {
+        setAdminOrders((prev) =>
+          prev.filter((o) => o.orderNo.toUpperCase() !== orderNo && o.id !== order.id),
+        );
+      } else if (activeCustomerUid && order.customerUid === activeCustomerUid) {
         await deleteAppwriteOrder(orderNo);
       }
 
       setCustomerOrders((prev) =>
         prev.filter((o) => o.orderNo.toUpperCase() !== orderNo && o.id !== order.id),
       );
-      setAdminOrders((prev) =>
-        prev.filter((o) => o.orderNo.toUpperCase() !== orderNo && o.id !== order.id),
-      );
       notify(`تم حذف الطلب ${orderNo} نهائيًا`);
     },
-    [isCloudAdmin, notify, cloudUser?.uid, cloudUser?.emailVerified],
+    [isCloudAdmin, notify, activeCustomerUid],
   );
 
   const invalidateRemoteAndLocalCache = useCallback(
@@ -2028,18 +2399,24 @@ export function StoreProvider({
   const publishCatalogChange = useCallback(
     async (payload: Record<string, unknown>) => {
       try {
-        const authHeader = await getAdminAuthHeader();
-        if (!authHeader) {
-          throw new Error('انتهت جلسة الإدارة — أعد تسجيل الدخول لنشر التحديثات إلى المتجر');
+        const executePublish = async (forceRefresh: boolean) => {
+          const authHeader = await getAdminAuthHeader(forceRefresh);
+          if (!authHeader) {
+            throw new Error('انتهت جلسة الإدارة — أعد تسجيل الدخول لنشر التحديثات إلى المتجر');
+          }
+          return fetch('/api/admin/publish-catalog', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: authHeader,
+            },
+            body: JSON.stringify(payload),
+          });
+        };
+        let resp = await executePublish(false);
+        if (resp.status === 401) {
+          resp = await executePublish(true);
         }
-        const resp = await fetch('/api/admin/publish-catalog', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: authHeader,
-          },
-          body: JSON.stringify(payload),
-        });
         const json = (await resp.json().catch(() => null)) as {
           ok?: boolean;
           error?: string;
@@ -2136,9 +2513,10 @@ export function StoreProvider({
       const localClean: Product = { ...clean, outOfStock: Boolean(product.outOfStock) };
       const isExisting = products.some((p) => p.id === clean.id || p.sku === clean.sku);
       const applyLocalState = (prev: Product[]) => {
-        const exists = prev.some((p) => p.id === clean.id || p.sku === clean.sku);
+        const byId = prev.some((p) => p.id === clean.id);
+        const exists = byId || prev.some((p) => p.sku === clean.sku);
         if (exists) {
-          return prev.map((p) => (p.id === clean.id || p.sku === clean.sku ? localClean : p));
+          return prev.map((p) => ((byId ? p.id === clean.id : p.sku === clean.sku) ? localClean : p));
         }
         return [localClean, ...prev];
       };
@@ -2386,14 +2764,22 @@ export function StoreProvider({
 
       if (authHeader) {
         try {
-          const resp = await fetch('/api/admin/payment-methods', {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: authHeader,
-            },
-            body: JSON.stringify({ paymentMethods: normalizedMethods }),
-          });
+          const doSavePayment = (hdr: string) =>
+            fetch('/api/admin/payment-methods', {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: hdr,
+              },
+              body: JSON.stringify({ paymentMethods: normalizedMethods }),
+            });
+          let resp = await doSavePayment(authHeader);
+          if (resp.status === 401) {
+            const refreshedHeader = await getAdminAuthHeader(true);
+            if (refreshedHeader) {
+              resp = await doSavePayment(refreshedHeader);
+            }
+          }
           const json = (await resp.json().catch(() => null)) as {
             ok?: boolean;
             code?: string;
@@ -2642,16 +3028,6 @@ export function StoreProvider({
     notify('تمت استعادة الإعدادات الافتراضية على Appwrite بنجاح');
   }, [adminSession?.role, categories, products, notify, getAdminAuthHeader]);
 
-  const effectiveOrders = useMemo(() => {
-    if (!adminSession) return customerOrders;
-    const map = new Map<string, Order>();
-    customerOrders.forEach((o) => map.set(o.orderNo, o));
-    adminOrders.forEach((o) => map.set(o.orderNo, o));
-    return [...map.values()].sort(
-      (a, b) => new Date(b.placedAt).getTime() - new Date(a.placedAt).getTime(),
-    );
-  }, [adminSession, adminOrders, customerOrders]);
-
   const cartCount = useMemo(() => cart.reduce((sum, item) => sum + item.qty, 0), [cart]);
   const cartSubtotal = useMemo(
     () => cart.reduce((sum, item) => sum + item.price * item.qty, 0),
@@ -2671,7 +3047,7 @@ export function StoreProvider({
       categories: sortedCategories,
       topCategories,
       products,
-      orders: effectiveOrders,
+      orders: scopedCustomerOrders,
       managers,
       credentialManagers,
       backups,
@@ -2751,7 +3127,7 @@ export function StoreProvider({
       sortedCategories,
       topCategories,
       products,
-      effectiveOrders,
+      scopedCustomerOrders,
       managers,
       credentialManagers,
       backups,

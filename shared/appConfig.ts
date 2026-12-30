@@ -40,12 +40,6 @@ export function getStoreUrl(): string {
   if (configured) return configured;
 
   if (typeof window !== 'undefined' && window.location) {
-    const { protocol, hostname, port } = window.location;
-    if (isAdminHostname(hostname)) {
-      const storeHost = hostname.replace(/^(admin|dashboard|owner)\./i, 'www.');
-      const portSuffix = port ? `:${port}` : '';
-      return `${protocol}//${storeHost}${portSuffix}`;
-    }
     return window.location.origin;
   }
   return '/';
@@ -57,20 +51,9 @@ export function getAdminUrl(): string {
   if (configured) return configured;
 
   if (typeof window !== 'undefined' && window.location) {
-    const { protocol, hostname, port } = window.location;
-    if (isAdminHostname(hostname)) {
-      return window.location.origin;
-    }
-    // Single-host preview/dev fallback route served by Express as the standalone Admin HTML entry
-    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname.endsWith('.run.app') || hostname.endsWith('.ai.studio')) {
-      const portSuffix = port ? `:${port}` : '';
-      return `${protocol}//${hostname}${portSuffix}/admin-app/`;
-    }
-    const baseHost = hostname.replace(/^www\./i, '');
-    const portSuffix = port ? `:${port}` : '';
-    return `${protocol}//admin.${baseHost}${portSuffix}`;
+    return `${window.location.origin}/admin`;
   }
-  return '/admin-app/';
+  return '/admin';
 }
 
 export function getConfiguredAdminExternalUrl(): string {

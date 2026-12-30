@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronLeft,
+  ChevronRight,
   CreditCard,
   Heart,
   Minus,
@@ -13,14 +14,14 @@ import {
   Truck,
   ZoomIn,
 } from 'lucide-react';
-import { Link, useNavigate } from '../context/RouterContext';
+import { Link, useNavigate, useRouter } from '../context/RouterContext';
 import { useStore } from '../context/StoreContext';
 import { ImageLightbox, ProductCard, ProductImage, SectionHeading } from '../components/StoreUI';
 import { buildProductJsonLd, summarizeText, useSeo } from '../utils/seo';
 
 export default function ProductDetailPage({ sku }: { sku: string }) {
   const navigate = useNavigate();
-  const { products, addToCart, money, catLabel, settings, shareProduct, isFavorite, toggleFavorite } = useStore();
+  const { products, addToCart, money, catLabel, scopeKeys, settings, shareProduct, isFavorite, toggleFavorite } = useStore();
   const [qty, setQty] = useState(1);
   const [activeImgIdx, setActiveImgIdx] = useState(0);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
@@ -81,17 +82,34 @@ export default function ProductDetailPage({ sku }: { sku: string }) {
     jsonLd: productJsonLd,
   });
 
+  const { goBackToShop, getShopBrowseState } = useRouter();
+  const savedShopState = useMemo(() => getShopBrowseState(), [getShopBrowseState, sku]);
+  const returnToCategoryUrl = useMemo(() => {
+    if (!product) return savedShopState?.url || '/shop';
+    if (savedShopState) {
+      const catMatches =
+        savedShopState.cat === 'all' ||
+        savedShopState.cat === product.category ||
+        scopeKeys(savedShopState.cat).includes(product.category);
+      if (catMatches || savedShopState.offers || savedShopState.fav) {
+        return savedShopState.url;
+      }
+    }
+    return `/shop?cat=${encodeURIComponent(product.category)}`;
+  }, [product, savedShopState, scopeKeys]);
+
   if (!product) {
     return (
       <div className="mx-auto w-full max-w-3xl px-4 py-20 text-center md:px-8">
         <p className="font-display text-xl font-extrabold text-[#1a1818]">المنتج غير موجود</p>
         <p className="mt-2 text-[13px] font-medium text-[#9C8A88]">ربما تم حذفه أو تغيّر رابطه.</p>
-        <Link
-          to="/shop"
+        <button
+          type="button"
+          onClick={() => goBackToShop(savedShopState?.url || '/shop')}
           className="mt-5 inline-flex rounded-2xl bg-primary px-6 py-3 text-[13px] font-bold text-white"
         >
           العودة إلى المتجر
-        </Link>
+        </button>
       </div>
     );
   }
@@ -121,16 +139,36 @@ export default function ProductDetailPage({ sku }: { sku: string }) {
   return (
     <div className="mx-auto w-full max-w-7xl px-4 py-5 md:px-8 md:py-8">
       {/* Breadcrumbs */}
-      <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] font-bold text-[#B4A2A0]">
-        <Link to="/" className="hover:text-primary">
-          الرئيسية
-        </Link>
-        <ChevronLeft size={12} />
-        <Link to={`/shop?cat=${encodeURIComponent(product.category)}`} className="hover:text-primary">
-          {catLabel(product.category)}
-        </Link>
-        <ChevronLeft size={12} />
-        <span className="clamp-2 text-[#5B5150]">{product.name}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] font-bold text-[#B4A2A0]">
+          <Link to="/" className="hover:text-primary">
+            الرئيسية
+          </Link>
+          <ChevronLeft size={12} />
+          <Link
+            to={returnToCategoryUrl}
+            restoreScroll
+            onClick={(e) => {
+              if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                goBackToShop(returnToCategoryUrl);
+              }
+            }}
+            className="hover:text-primary"
+          >
+            {catLabel(product.category)}
+          </Link>
+          <ChevronLeft size={12} />
+          <span className="clamp-2 text-[#5B5150]">{product.name}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => goBackToShop(returnToCategoryUrl)}
+          className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-bold text-[#7A6C6A] transition hover:text-primary"
+        >
+          <ChevronRight size={14} />
+          <span>العودة للمتجر</span>
+        </button>
       </div>
 
       {/* Main Split View */}
@@ -146,6 +184,8 @@ export default function ProductDetailPage({ sku }: { sku: string }) {
             <ProductImage
               src={images[activeImgIdx] || product.image}
               alt={product.name}
+              variant="detail"
+              priority
               className="aspect-square w-full"
               imgClassName={isOutOfStock ? 'scale-[1.03] blur-[6px]' : ''}
             />
@@ -179,7 +219,7 @@ export default function ProductDetailPage({ sku }: { sku: string }) {
                     i === activeImgIdx ? 'border-primary' : 'border-transparent opacity-70 hover:opacity-100'
                   }`}
                 >
-                  <ProductImage src={src} alt="" className="h-full w-full" />
+                  <ProductImage src={src} alt="" variant="thumb" className="h-full w-full" />
                 </button>
               ))}
             </div>
