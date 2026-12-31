@@ -785,36 +785,61 @@ export default function AdminSettingsSections({
         <form onSubmit={handleSaveGeneralAndBanner} className="space-y-6 rounded-2xl border border-black/[0.07] bg-white p-5 shadow-sm">
           {/* Hero Banner */}
           <div className="space-y-4">
-            <div>
-              <h2 className="font-display text-[16px] font-extrabold text-[#1A1818]">إعدادات البانر الرئيسي (Hero)</h2>
-              <p className="text-[12px] font-medium text-[#7A6C6A]">
-                يتحكم في عنوان ونصوص وأزرار وصورة البانر الظاهرة في واجهة المتجر
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="font-display text-[16px] font-extrabold text-[#1A1818]">إعدادات البانر الرئيسي (Hero)</h2>
+                <p className="text-[12px] font-medium text-[#7A6C6A]">
+                  يتحكم مباشرة في نصوص وأزرار وصورة واجهة «تسوق أفضل المنتجات من New Tech» الظاهرة للعميل
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    heroBadge: 'أفضل عروض ومنتجات New Tech',
+                    heroTitle: 'تسوق أفضل المنتجات من New Tech',
+                    heroAccent: 'جودة عالية وأسعار تنافسية',
+                    heroText:
+                      'اكتشف أفضل أنظمة الصوت والسماعات الاحترافية وأجهزة الأمبليفاير والإكسسوارات، بجودة عالية وأسعار مميزة وضمان رسمي وتوصيل سريع لكل المحافظات.',
+                    heroCta: 'تسوق الآن',
+                    heroCta2: 'تصفح التصنيفات',
+                  }))
+                }
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[#E04550]/25 bg-[#E04550]/10 px-3 text-[12px] font-extrabold text-[#E04550] transition hover:bg-[#E04550] hover:text-white"
+              >
+                <span>تعبئة نص «تسوق أفضل المنتجات»</span>
+              </button>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className={LABEL_CLS}>شارة البانر (Badge)</label>
+                <label className={LABEL_CLS}>شارة البانر العلوية (Badge)</label>
                 <input
+                  maxLength={100}
                   value={draft.heroBadge || ''}
                   onChange={(e) => setDraft((prev) => ({ ...prev, heroBadge: e.target.value }))}
-                  placeholder="مثال: مجموعة 2026"
+                  placeholder="أفضل عروض ومنتجات New Tech"
                   className={INPUT_CLS}
                 />
               </div>
               <div>
-                <label className={LABEL_CLS}>العنوان الرئيسي للبانر</label>
+                <label className={LABEL_CLS}>العنوان الرئيسي (تسوق أفضل المنتجات)</label>
                 <input
+                  maxLength={160}
                   value={draft.heroTitle || ''}
                   onChange={(e) => setDraft((prev) => ({ ...prev, heroTitle: e.target.value }))}
+                  placeholder="تسوق أفضل المنتجات من New Tech"
                   className={INPUT_CLS}
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className={LABEL_CLS}>السطر الفرعي المميز (Accent)</label>
+                <label className={LABEL_CLS}>عبارة المربع السفلي (تحت New Tech)</label>
                 <input
+                  maxLength={200}
                   value={draft.heroAccent || ''}
                   onChange={(e) => setDraft((prev) => ({ ...prev, heroAccent: e.target.value }))}
+                  placeholder="جودة عالية وأسعار تنافسية"
                   className={INPUT_CLS}
                 />
               </div>
@@ -822,26 +847,30 @@ export default function AdminSettingsSections({
                 <label className={LABEL_CLS}>النص الوصفي للبانر</label>
                 <textarea
                   rows={2}
+                  maxLength={500}
                   value={draft.heroText || ''}
                   onChange={(e) => setDraft((prev) => ({ ...prev, heroText: e.target.value }))}
+                  placeholder="اكتشف أفضل أنظمة الصوت والسماعات الاحترافية وأجهزة الأمبليفاير والإكسسوارات، بجودة عالية وأسعار مميزة وضمان رسمي وتوصيل سريع لكل المحافظات."
                   className={INPUT_CLS}
                 />
               </div>
               <div>
-                <label className={LABEL_CLS}>نص الزر الأول</label>
+                <label className={LABEL_CLS}>نص الزر الأحمر (تسوق الآن)</label>
                 <input
+                  maxLength={80}
                   value={draft.heroCta || ''}
                   onChange={(e) => setDraft((prev) => ({ ...prev, heroCta: e.target.value }))}
-                  placeholder="تسوّق الآن"
+                  placeholder="تسوق الآن"
                   className={INPUT_CLS}
                 />
               </div>
               <div>
-                <label className={LABEL_CLS}>نص الزر الثاني</label>
+                <label className={LABEL_CLS}>نص الزر الأبيض (تصفح التصنيفات)</label>
                 <input
+                  maxLength={80}
                   value={draft.heroCta2 || ''}
                   onChange={(e) => setDraft((prev) => ({ ...prev, heroCta2: e.target.value }))}
-                  placeholder="أجهزة الأمبليفاير"
+                  placeholder="تصفح التصنيفات"
                   className={INPUT_CLS}
                 />
               </div>

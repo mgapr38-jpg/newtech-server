@@ -431,9 +431,12 @@ export function OrderStatusBadge({ status }: { status: OrderStatus }) {
   const styles: Record<OrderStatus, string> = {
     pending: 'bg-primary/10 text-primary',
     new: 'bg-primary/10 text-primary',
+    pending_deposit: 'bg-purple-500/12 text-purple-700',
+    paid: 'bg-teal-500/12 text-teal-700',
     preparing: 'bg-amber-500/12 text-amber-700',
     shipped: 'bg-blue-500/12 text-blue-700',
     done: 'bg-emerald-500/12 text-emerald-700',
+    incomplete: 'bg-orange-500/12 text-orange-700',
     cancelled: 'bg-stone-200 text-stone-600',
   };
   return (

@@ -568,12 +568,32 @@ let versionSyncDirty = false;
 let versionSyncLastError: string | null = null;
 let versionSyncRetryAttempt = 0;
 let versionSyncRetryTimer: ReturnType<typeof setTimeout> | null = null;
-let publicCatalogEtagMemo: { version: number; etag: string; payloadJson: string } | null = null;
+let publicCatalogEtagMemo: {
+  version: number;
+  etag: string;
+  payloadJson: string;
+  byteLength: number;
+} | null = null;
+const serverStartedAtIso = new Date().toISOString();
+const serverStartedAtMs = Date.now();
 const appwriteReadStats = {
   versionChecks: 0,
   fullCatalogScans: 0,
+  fullCatalogDocsRead: 0,
   versionStamps: 0,
   versionStampFailures: 0,
+  catalogRequests200: 0,
+  catalogRequests304: 0,
+  catalogBytesServed: 0,
+  catalogBytesSaved304: 0,
+  mediaLocalHits: 0,
+  mediaLocal304: 0,
+  mediaLocalBytes: 0,
+  mediaAppwriteHits: 0,
+  mediaAppwrite304: 0,
+  mediaAppwriteBytes: 0,
+  mediaProxyErrors: 0,
+  lastErrorMessage: null as string | null,
 };
 
 function bumpCatalogCacheVersion(reason: string, forceResync = true) {
@@ -681,6 +701,7 @@ async function checkRemoteCatalogVersion(force = false): Promise<boolean> {
       const msg = err instanceof Error ? err.message : String(err);
       catalogLastErrorAt = Date.now();
       catalogLastErrorWasQuota = isAppwriteQuotaMessage(msg);
+      appwriteReadStats.lastErrorMessage = msg.slice(0, 240);
       return false;
     } finally {
       catalogVersionCheckPromise = null;
@@ -715,6 +736,8 @@ function syncCatalogFromAppwrite(force = false): Promise<void> {
       await resolveActiveDatabaseId();
       appwriteReadStats.fullCatalogScans += 1;
       const snap = await fetchAppwriteCatalogSnapshot();
+      appwriteReadStats.fullCatalogDocsRead +=
+        snap.products.length + snap.categories.length + (snap.settings ? 1 : 0);
       const db = readStoreDb();
 
       // Guard against empty or severely truncated snapshot overwriting a healthy catalog
@@ -820,6 +843,7 @@ function syncCatalogFromAppwrite(force = false): Promise<void> {
       catalogLastErrorAt = Date.now();
       const msg = (err as Error)?.message || String(err);
       catalogLastErrorWasQuota = isAppwriteQuotaMessage(msg);
+      appwriteReadStats.lastErrorMessage = msg.slice(0, 240);
       catalogSource = 'offline-fallback';
       if (catalogLastErrorWasQuota) {
         if (!catalogQuotaLoggedOnce) {
@@ -2045,6 +2069,7 @@ async function startServer() {
           version: catalogCacheVersion,
           etag: `"nt-${catalogCacheVersion}-${hash}"`,
           payloadJson,
+          byteLength: Buffer.byteLength(payloadJson, 'utf8'),
         };
       }
 
@@ -2055,11 +2080,15 @@ async function startServer() {
 
       const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
       if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}`)) {
+        appwriteReadStats.catalogRequests304 += 1;
+        appwriteReadStats.catalogBytesSaved304 += publicCatalogEtagMemo.byteLength;
         res.setHeader('X-Catalog-Cache', 'etag-304');
         res.status(304).end();
         return;
       }
 
+      appwriteReadStats.catalogRequests200 += 1;
+      appwriteReadStats.catalogBytesServed += publicCatalogEtagMemo.byteLength;
       res.setHeader('X-Catalog-Cache', cacheStatus);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.send(publicCatalogEtagMemo.payloadJson);
@@ -2547,6 +2576,8 @@ async function startServer() {
           await resolveActiveDatabaseId();
           appwriteReadStats.fullCatalogScans += 1;
           const snap = await fetchAppwriteCatalogSnapshot();
+          appwriteReadStats.fullCatalogDocsRead +=
+            snap.products.length + snap.categories.length + (snap.settings ? 1 : 0);
           const db = readStoreDb();
           if (snap.settings) {
             db.settings = { ...db.settings, ...snap.settings };
@@ -2926,7 +2957,12 @@ async function startServer() {
         res.status(404).json({ error: 'الطلب غير موجود' });
         return;
       }
-      if (patch.status && !['pending', 'new', 'preparing', 'shipped', 'done', 'cancelled'].includes(patch.status)) {
+      if (
+        patch.status &&
+        !['pending', 'new', 'pending_deposit', 'paid', 'preparing', 'shipped', 'done', 'incomplete', 'cancelled'].includes(
+          patch.status,
+        )
+      ) {
         res.status(400).json({ error: 'حالة الطلب غير صالحة' });
         return;
       }
@@ -4244,9 +4280,12 @@ async function startServer() {
             res.setHeader('X-Media-Source', hashMatches ? 'local-verified' : 'local-verified-reval');
             const inm = String(req.headers['if-none-match'] || '').trim();
             if (inm && (inm === etag || inm === `W/${etag}`)) {
+              appwriteReadStats.mediaLocal304 += 1;
               res.status(304).end();
               return;
             }
+            appwriteReadStats.mediaLocalHits += 1;
+            appwriteReadStats.mediaLocalBytes += Math.max(0, Number(entry.bytes) || 0);
             res.sendFile(diskPath);
             return;
           }
@@ -4263,18 +4302,21 @@ async function startServer() {
       try {
         upstreamResp = await fetch(upstreamUrl, { headers: upstreamHeaders });
       } catch {
+        appwriteReadStats.mediaProxyErrors += 1;
         res.setHeader('Cache-Control', 'no-store');
         res.status(502).json({ error: 'Upstream media unavailable' });
         return;
       }
 
       if (upstreamResp.status === 304) {
+        appwriteReadStats.mediaAppwrite304 += 1;
         res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
         res.setHeader('X-Media-Source', 'appwrite-proxy-304');
         res.status(304).end();
         return;
       }
       if (!upstreamResp.ok) {
+        appwriteReadStats.mediaProxyErrors += 1;
         res.setHeader('Cache-Control', 'no-store');
         res.status(upstreamResp.status === 404 ? 404 : 502).json({ error: 'Media not found' });
         return;
@@ -4282,12 +4324,15 @@ async function startServer() {
 
       const contentType = String(upstreamResp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
       if (!ALLOWED_PROXY_IMAGE_MIMES.has(contentType)) {
+        appwriteReadStats.mediaProxyErrors += 1;
         res.setHeader('Cache-Control', 'no-store');
         res.status(415).json({ error: 'Unsupported media type' });
         return;
       }
 
       const buf = Buffer.from(await upstreamResp.arrayBuffer());
+      appwriteReadStats.mediaAppwriteHits += 1;
+      appwriteReadStats.mediaAppwriteBytes += buf.length;
       const upstreamEtag = upstreamResp.headers.get('etag');
       const etag =
         upstreamEtag ||
@@ -4353,6 +4398,358 @@ async function startServer() {
       const summary = getAppwriteStatusSummary();
       const backupStatus = await getEncryptedBackupStatus();
       res.json({ ...summary, backup: backupStatus });
+    }),
+  );
+
+  // Admin-only persistent monthly Appwrite billing-cycle ledger (zero extra Appwrite reads, no secrets)
+  const APPWRITE_USAGE_LEDGER_PATH = path.resolve(DATA_DIR, 'appwrite-usage-ledger.json');
+  interface AppwriteUsageLedger {
+    billingStartDay: number;
+    bandwidthLimitGb: number;
+    readsLimit: number;
+    baselineBandwidthGb: number;
+    baselineReads: number;
+    cycleStartIso: string;
+    trackedBandwidthBytes: number;
+    trackedReads: number;
+    updatedAt: string;
+  }
+
+  const computeBillingCycleBounds = (startDayRaw: number, nowMs = Date.now()) => {
+    const startDay = Math.min(28, Math.max(1, Math.floor(Number(startDayRaw) || 17)));
+    const now = new Date(nowMs);
+    const y = now.getUTCFullYear();
+    const m = now.getUTCMonth();
+    const d = now.getUTCDate();
+
+    const startDate =
+      d >= startDay ? new Date(Date.UTC(y, m, startDay, 0, 0, 0)) : new Date(Date.UTC(y, m - 1, startDay, 0, 0, 0));
+    const endDate =
+      d >= startDay ? new Date(Date.UTC(y, m + 1, startDay, 0, 0, 0)) : new Date(Date.UTC(y, m, startDay, 0, 0, 0));
+
+    const totalMs = Math.max(1, endDate.getTime() - startDate.getTime());
+    const elapsedMs = Math.min(totalMs, Math.max(0, nowMs - startDate.getTime()));
+    const remainingMs = Math.max(0, endDate.getTime() - nowMs);
+    const daysTotal = Math.round(totalMs / 86_400_000);
+    const daysElapsed = Math.min(daysTotal, Math.floor(elapsedMs / 86_400_000));
+    const daysRemaining = Math.max(0, Math.ceil(remainingMs / 86_400_000));
+    const elapsedPct = Math.min(100, Math.max(0, Number(((elapsedMs / totalMs) * 100).toFixed(1))));
+    const remainingPct = Math.min(100, Math.max(0, Number((100 - elapsedPct).toFixed(1))));
+
+    return {
+      billingStartDay: startDay,
+      cycleStartIso: startDate.toISOString(),
+      cycleEndIso: endDate.toISOString(),
+      daysTotal,
+      daysElapsed,
+      daysRemaining,
+      elapsedPct,
+      remainingPct,
+    };
+  };
+
+  let usageLedgerMem: AppwriteUsageLedger | null = null;
+  let lastLedgerSaveMs = 0;
+  let lastFlushedAppwriteBytes = 0;
+  let lastFlushedVersionChecks = 0;
+  let lastFlushedFullDocsRead = 0;
+  let lastFlushedPaymentReads = 0;
+
+  const loadUsageLedger = (): AppwriteUsageLedger => {
+    if (usageLedgerMem) return usageLedgerMem;
+    const defaultBounds = computeBillingCycleBounds(17);
+    const fallback: AppwriteUsageLedger = {
+      billingStartDay: 17,
+      bandwidthLimitGb: 10,
+      readsLimit: 750_000,
+      baselineBandwidthGb: 0,
+      baselineReads: 0,
+      cycleStartIso: defaultBounds.cycleStartIso,
+      trackedBandwidthBytes: 0,
+      trackedReads: 0,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      if (fs.existsSync(APPWRITE_USAGE_LEDGER_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(APPWRITE_USAGE_LEDGER_PATH, 'utf8')) as Partial<AppwriteUsageLedger>;
+        const startDay = Math.min(28, Math.max(1, Math.floor(Number(parsed.billingStartDay) || 17)));
+        const bounds = computeBillingCycleBounds(startDay);
+        const sameCycle = String(parsed.cycleStartIso || '') === bounds.cycleStartIso;
+        usageLedgerMem = {
+          billingStartDay: startDay,
+          bandwidthLimitGb: Math.max(0.1, Number(parsed.bandwidthLimitGb) || 10),
+          readsLimit: Math.max(100, Math.floor(Number(parsed.readsLimit) || 750_000)),
+          baselineBandwidthGb: sameCycle ? Math.max(0, Number(parsed.baselineBandwidthGb) || 0) : 0,
+          baselineReads: sameCycle ? Math.max(0, Math.floor(Number(parsed.baselineReads) || 0)) : 0,
+          cycleStartIso: bounds.cycleStartIso,
+          trackedBandwidthBytes: sameCycle ? Math.max(0, Number(parsed.trackedBandwidthBytes) || 0) : 0,
+          trackedReads: sameCycle ? Math.max(0, Math.floor(Number(parsed.trackedReads) || 0)) : 0,
+          updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+        };
+        return usageLedgerMem;
+      }
+    } catch {
+      // ignore corrupted ledger file and recreate cleanly
+    }
+    usageLedgerMem = fallback;
+    return usageLedgerMem;
+  };
+
+  const saveUsageLedgerToDisk = (ledger: AppwriteUsageLedger, force = false) => {
+    const now = Date.now();
+    if (!force && now - lastLedgerSaveMs < 20_000) return;
+    try {
+      if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(APPWRITE_USAGE_LEDGER_PATH, JSON.stringify(ledger, null, 2), 'utf8');
+      lastLedgerSaveMs = now;
+    } catch {
+      // non-fatal disk persistence warning
+    }
+  };
+
+  const flushUsageLedger = (paymentMethodReads: number, forceSave = false) => {
+    const ledger = loadUsageLedger();
+    const bounds = computeBillingCycleBounds(ledger.billingStartDay);
+    let dirty = false;
+
+    if (ledger.cycleStartIso !== bounds.cycleStartIso) {
+      ledger.cycleStartIso = bounds.cycleStartIso;
+      ledger.trackedBandwidthBytes = 0;
+      ledger.trackedReads = 0;
+      ledger.baselineBandwidthGb = 0;
+      ledger.baselineReads = 0;
+      dirty = true;
+    }
+
+    const dMediaBytes = Math.max(0, appwriteReadStats.mediaAppwriteBytes - lastFlushedAppwriteBytes);
+    const dVerChecks = Math.max(0, appwriteReadStats.versionChecks - lastFlushedVersionChecks);
+    const dFullDocsRead = Math.max(0, appwriteReadStats.fullCatalogDocsRead - lastFlushedFullDocsRead);
+    const dPmReads = Math.max(0, paymentMethodReads - lastFlushedPaymentReads);
+
+    const deltaBytes = dMediaBytes;
+    // Actual Appwrite document reads ONLY (excludes writes like versionStamps)
+    const deltaReads = dVerChecks + dFullDocsRead + dPmReads;
+
+    if (deltaBytes > 0) {
+      ledger.trackedBandwidthBytes += deltaBytes;
+      lastFlushedAppwriteBytes = appwriteReadStats.mediaAppwriteBytes;
+      dirty = true;
+    }
+    if (deltaReads > 0) {
+      ledger.trackedReads += deltaReads;
+      lastFlushedVersionChecks = appwriteReadStats.versionChecks;
+      lastFlushedFullDocsRead = appwriteReadStats.fullCatalogDocsRead;
+      lastFlushedPaymentReads = paymentMethodReads;
+      dirty = true;
+    }
+
+    if (dirty || forceSave) {
+      ledger.updatedAt = new Date().toISOString();
+      saveUsageLedgerToDisk(ledger, forceSave);
+    }
+
+    const GB = 1024 * 1024 * 1024;
+    const limitBytes = Math.max(1, ledger.bandwidthLimitGb * GB);
+    const usedBytes = Math.round(ledger.baselineBandwidthGb * GB) + ledger.trackedBandwidthBytes;
+    const remainingBytes = Math.max(0, limitBytes - usedBytes);
+    const bandwidthUsedPct = Math.min(100, Number(((usedBytes / limitBytes) * 100).toFixed(2)));
+    const bandwidthRemainingPct = Math.max(0, Number((100 - bandwidthUsedPct).toFixed(2)));
+
+    const usedReads = ledger.baselineReads + ledger.trackedReads;
+    const remainingReads = Math.max(0, ledger.readsLimit - usedReads);
+    const readsUsedPct = Math.min(100, Number(((usedReads / Math.max(1, ledger.readsLimit)) * 100).toFixed(2)));
+    const readsRemainingPct = Math.max(0, Number((100 - readsUsedPct).toFixed(2)));
+
+    return {
+      ...bounds,
+      config: {
+        billingStartDay: ledger.billingStartDay,
+        bandwidthLimitGb: ledger.bandwidthLimitGb,
+        readsLimit: ledger.readsLimit,
+        baselineBandwidthGb: ledger.baselineBandwidthGb,
+        baselineReads: ledger.baselineReads,
+      },
+      bandwidth: {
+        usedBytes,
+        limitBytes,
+        remainingBytes,
+        usedPct: bandwidthUsedPct,
+        remainingPct: bandwidthRemainingPct,
+        trackedBytes: ledger.trackedBandwidthBytes,
+      },
+      reads: {
+        used: usedReads,
+        limit: ledger.readsLimit,
+        remaining: remainingReads,
+        usedPct: readsUsedPct,
+        remainingPct: readsRemainingPct,
+        tracked: ledger.trackedReads,
+      },
+      updatedAt: ledger.updatedAt,
+    };
+  };
+
+  app.get(
+    '/api/admin/appwrite-stats',
+    requireAdmin,
+    asyncHandler(async (_req, res) => {
+      const db = readStoreDb();
+      const products = Array.isArray(db.products) ? db.products : [];
+      const categories = Array.isArray(db.categories) ? db.categories : [];
+      const orders = Array.isArray(db.orders) ? db.orders : [];
+
+      let imageAppwrite = 0;
+      let imageLocal = 0;
+      let imageProxy = 0;
+      let imageOther = 0;
+      let outOfStockCount = 0;
+
+      for (const p of products) {
+        if (Boolean((p as Record<string, unknown>).outOfStock)) outOfStockCount += 1;
+        const rawImg = String((p as Record<string, unknown>).image || '').trim();
+        if (!rawImg) continue;
+        if (rawImg.startsWith('/store-images/')) imageLocal += 1;
+        else if (rawImg.startsWith('/api/store/media/')) imageProxy += 1;
+        else if (/appwrite/i.test(rawImg) && /\/storage\/buckets\//i.test(rawImg)) imageAppwrite += 1;
+        else imageOther += 1;
+      }
+
+      const manifest = loadVerifiedMediaMap();
+      let verifiedManifestCount = 0;
+      let verifiedManifestBytes = 0;
+      if (manifest) {
+        verifiedManifestCount = manifest.map.size;
+        for (const entry of manifest.map.values()) {
+          verifiedManifestBytes += Math.max(0, Number(entry.bytes) || 0);
+        }
+      }
+
+      let storeDbBytes = 0;
+      try {
+        const dbPath = path.resolve(DATA_DIR, 'store-db.json');
+        if (fs.existsSync(dbPath)) storeDbBytes = fs.statSync(dbPath).size;
+      } catch {
+        storeDbBytes = 0;
+      }
+
+      const totalCatalogReq = appwriteReadStats.catalogRequests200 + appwriteReadStats.catalogRequests304;
+      const hitRate304 =
+        totalCatalogReq > 0 ? Math.round((appwriteReadStats.catalogRequests304 / totalCatalogReq) * 100) : 0;
+
+      const pmMeta = paymentMethodsService.getAdminMeta();
+      const summary = getAppwriteStatusSummary();
+      const billing = flushUsageLedger(pmMeta.appwriteReadCount || 0, false);
+
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.json({
+        ok: true,
+        generatedAt: new Date().toISOString(),
+        billing,
+        connection: {
+          configured: summary.configured,
+          endpoint: summary.endpoint,
+          databaseId: summary.databaseId,
+          mediaBucketId: summary.mediaBucketId,
+          sharedBackupBucket: summary.backupBucketId === summary.mediaBucketId,
+          catalogSource,
+          quotaExceeded: catalogLastErrorWasQuota,
+          versionSynced: !versionSyncDirty,
+          versionSyncDirty,
+          versionSyncLastError,
+          startupBootstrapStatus: appwriteStartupState.status,
+          cacheVersion: catalogCacheVersion,
+          lastCacheReason: catalogCacheLastReason,
+        },
+        reads: {
+          startedAt: serverStartedAtIso,
+          uptimeSeconds: Math.max(0, Math.floor((Date.now() - serverStartedAtMs) / 1000)),
+          versionChecks: appwriteReadStats.versionChecks,
+          fullCatalogScans: appwriteReadStats.fullCatalogScans,
+          fullCatalogDocsRead: appwriteReadStats.fullCatalogDocsRead,
+          versionStamps: appwriteReadStats.versionStamps,
+          versionStampFailures: appwriteReadStats.versionStampFailures,
+          paymentMethodReads: pmMeta.appwriteReadCount || 0,
+          versionCheckIntervalMs: VERSION_CHECK_INTERVAL_MS,
+          catalogTtlMs: CATALOG_TTL_MS,
+          quotaBackoffMs: CATALOG_QUOTA_BACKOFF_MS,
+          catalogSyncedAt: catalogSyncedAt ? new Date(catalogSyncedAt).toISOString() : null,
+          catalogVersionCheckedAt: catalogVersionCheckedAt
+            ? new Date(catalogVersionCheckedAt).toISOString()
+            : null,
+          lastFullSyncIso: catalogLastSyncedIso,
+          remoteUpdatedAt: catalogRemoteUpdatedAt,
+          lastErrorAt: catalogLastErrorAt ? new Date(catalogLastErrorAt).toISOString() : null,
+          lastErrorMessage: appwriteReadStats.lastErrorMessage,
+        },
+        bandwidth: {
+          catalog: {
+            requests200: appwriteReadStats.catalogRequests200,
+            requests304: appwriteReadStats.catalogRequests304,
+            payloadBytes: publicCatalogEtagMemo?.byteLength || 0,
+            bytesServed: appwriteReadStats.catalogBytesServed,
+            bytesSaved304: appwriteReadStats.catalogBytesSaved304,
+            hitRate304,
+          },
+          media: {
+            localHits: appwriteReadStats.mediaLocalHits,
+            local304: appwriteReadStats.mediaLocal304,
+            localBytesServed: appwriteReadStats.mediaLocalBytes,
+            appwriteHits: appwriteReadStats.mediaAppwriteHits,
+            appwrite304: appwriteReadStats.mediaAppwrite304,
+            appwriteBytesPulled: appwriteReadStats.mediaAppwriteBytes,
+            proxyErrors: appwriteReadStats.mediaProxyErrors,
+          },
+        },
+        footprint: {
+          productsCount: products.length,
+          categoriesCount: categories.length,
+          ordersCount: orders.length,
+          outOfStockCount,
+          storeDbBytes,
+          verifiedManifestCount,
+          verifiedManifestBytes,
+          images: {
+            appwrite: imageAppwrite,
+            local: imageLocal,
+            proxy: imageProxy,
+            other: imageOther,
+          },
+        },
+      });
+    }),
+  );
+
+  app.put(
+    '/api/admin/appwrite-stats/billing-config',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const body = (req.body || {}) as Partial<{
+        billingStartDay: number;
+        bandwidthLimitGb: number;
+        readsLimit: number;
+        baselineBandwidthGb: number;
+        baselineReads: number;
+      }>;
+      const ledger = loadUsageLedger();
+
+      const nextStartDay = Math.min(28, Math.max(1, Math.floor(Number(body.billingStartDay) || ledger.billingStartDay)));
+      const nextBwLimit = Math.max(0.1, Number(body.bandwidthLimitGb));
+      const nextReadsLimit = Math.max(100, Math.floor(Number(body.readsLimit)));
+      const nextBaseBw = Number(body.baselineBandwidthGb);
+      const nextBaseReads = Number(body.baselineReads);
+
+      const newBounds = computeBillingCycleBounds(nextStartDay);
+      ledger.billingStartDay = nextStartDay;
+      ledger.cycleStartIso = newBounds.cycleStartIso;
+      if (Number.isFinite(nextBwLimit) && nextBwLimit > 0) ledger.bandwidthLimitGb = Number(nextBwLimit.toFixed(2));
+      if (Number.isFinite(nextReadsLimit) && nextReadsLimit >= 100) ledger.readsLimit = nextReadsLimit;
+      if (Number.isFinite(nextBaseBw) && nextBaseBw >= 0) ledger.baselineBandwidthGb = Number(nextBaseBw.toFixed(3));
+      if (Number.isFinite(nextBaseReads) && nextBaseReads >= 0) ledger.baselineReads = Math.floor(nextBaseReads);
+
+      const pmMeta = paymentMethodsService.getAdminMeta();
+      const billing = flushUsageLedger(pmMeta.appwriteReadCount || 0, true);
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.json({ ok: true, billing });
     }),
   );
 

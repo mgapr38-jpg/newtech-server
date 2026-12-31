@@ -1,4 +1,4 @@
-import React, { useId, useMemo } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { ArrowLeft, CreditCard, ShieldCheck, Sparkles, Tag, Truck } from 'lucide-react';
 import { Link } from '../context/RouterContext';
 import { useStore } from '../context/StoreContext';
@@ -6,6 +6,99 @@ import { CategoryIcon } from '../components/StoreUI';
 import { resolveNewYearOffer, sanitizeCampaignLink } from '../lib/newYearOffer';
 import { useSeo } from '../utils/seo';
 import type { NewYearOfferConfig } from '../types';
+
+// 1 January 2027, 00:00:00 Africa/Cairo (EET = UTC+2)
+const NEW_YEAR_2027_CAIRO_MS = Date.parse('2027-01-01T00:00:00+02:00');
+const SEASONAL_FADE_MS = 500;
+
+interface CountdownParts {
+  remainingMs: number;
+  hours: string;
+  minutes: string;
+  seconds: string;
+}
+
+function getCountdownParts(nowMs: number, targetMs: number): CountdownParts {
+  const remainingMs = Math.max(0, targetMs - nowMs);
+  const totalSeconds = Math.floor(remainingMs / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return {
+    remainingMs,
+    hours: String(hours).padStart(2, '0'),
+    minutes: String(minutes).padStart(2, '0'),
+    seconds: String(seconds).padStart(2, '0'),
+  };
+}
+
+function NewYearCountdown({
+  parts,
+  primary,
+  accent,
+  lightHero,
+}: {
+  parts: CountdownParts;
+  primary: string;
+  accent: string;
+  lightHero: boolean;
+}) {
+  const units = [
+    { key: 'h', value: parts.hours, label: 'ساعة' },
+    { key: 'm', value: parts.minutes, label: 'دقيقة' },
+    { key: 's', value: parts.seconds, label: 'ثانية' },
+  ];
+
+  return (
+    <div
+      dir="ltr"
+      role="timer"
+      aria-live="off"
+      aria-label={`العد التنازلي لبداية 2027 بتوقيت القاهرة: ${parts.hours} ساعة و${parts.minutes} دقيقة و${parts.seconds} ثانية`}
+      style={{
+        borderColor: `${accent}65`,
+        boxShadow: '0 14px 30px -16px rgba(224,69,80,0.32), inset 0 1px 0 rgba(255,255,255,0.9)',
+      }}
+      className={`inline-flex items-center gap-1.5 rounded-2xl border px-2.5 py-2 backdrop-blur-md sm:gap-2 sm:px-3.5 sm:py-2.5 ${
+        lightHero ? 'bg-white/85' : 'bg-white/12'
+      }`}
+    >
+      {units.map((unit, idx) => (
+        <React.Fragment key={unit.key}>
+          {idx > 0 && (
+            <span
+              aria-hidden="true"
+              style={{ color: accent }}
+              className="pb-3.5 font-display text-lg font-black leading-none sm:text-2xl"
+            >
+              :
+            </span>
+          )}
+          <div className="flex min-w-[44px] flex-col items-center sm:min-w-[54px]">
+            <span
+              style={{
+                color: primary,
+                borderColor: `${accent}35`,
+              }}
+              className={`w-full rounded-xl border px-1.5 py-1 text-center font-display text-lg font-black leading-none tabular-nums sm:text-[1.45rem] ${
+                lightHero ? 'bg-[#FFF5F5]' : 'bg-white/10'
+              }`}
+            >
+              {unit.value}
+            </span>
+            <span
+              className={`mt-1 text-[9.5px] font-bold leading-none sm:text-[10.5px] ${
+                lightHero ? 'text-[#7A6C6A]' : 'text-white/80'
+              }`}
+            >
+              {unit.label}
+            </span>
+          </div>
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
 
 function isLightHex(hex: string): boolean {
   const clean = String(hex || '').replace('#', '').trim();
@@ -124,13 +217,17 @@ function ChristmasTreeSvg({
 function HangingOrnamentsAndSnow({
   primary,
   accent,
+  showSeasonal = true,
+  fading = false,
 }: {
   primary: string;
   accent: string;
+  showSeasonal?: boolean;
+  fading?: boolean;
 }) {
   return (
     <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-      {/* Ambient rose & gold glows */}
+      {/* Ambient rose & gold glows (preserved in both seasonal and regular modes) */}
       <div
         className="absolute -right-24 -top-24 h-96 w-96 rounded-full opacity-25 blur-3xl"
         style={{ backgroundColor: primary }}
@@ -139,6 +236,13 @@ function HangingOrnamentsAndSnow({
         className="absolute -left-24 top-10 h-80 w-80 rounded-full opacity-25 blur-3xl"
         style={{ backgroundColor: accent }}
       />
+
+      {showSeasonal && (
+        <div
+          className={`transition-opacity duration-500 motion-reduce:transition-none ${
+            fading ? 'opacity-0' : 'opacity-100'
+          }`}
+        >
 
       {/* Hanging luxury baubles from top edge */}
       <svg
@@ -223,12 +327,14 @@ function HangingOrnamentsAndSnow({
         <path d="M640 24 L643 33 L652 36 L643 39 L640 48 L637 39 L628 36 L637 33 Z" fill={primary} opacity="0.55" />
       </svg>
 
-      {/* Stylized snowflakes dots scattered subtly */}
-      <span className="absolute left-[18%] top-[46%] h-2.5 w-2.5 rounded-full bg-white/80 shadow-sm" />
-      <span className="absolute right-[22%] top-[52%] h-2 w-2 rounded-full bg-white/85 shadow-sm" />
-      <span className="absolute left-[34%] bottom-[22%] h-2 w-2 rounded-full bg-white/75" />
-      <span className="absolute right-[38%] top-[34%] h-1.5 w-1.5 rounded-full bg-[#C99A2E]/60" />
-      <span className="absolute left-[46%] top-[24%] h-1.5 w-1.5 rounded-full bg-[#E04550]/45" />
+          {/* Stylized snowflakes dots scattered subtly */}
+          <span className="absolute left-[18%] top-[46%] h-2.5 w-2.5 rounded-full bg-white/80 shadow-sm" />
+          <span className="absolute right-[22%] top-[52%] h-2 w-2 rounded-full bg-white/85 shadow-sm" />
+          <span className="absolute left-[34%] bottom-[22%] h-2 w-2 rounded-full bg-white/75" />
+          <span className="absolute right-[38%] top-[34%] h-1.5 w-1.5 rounded-full bg-[#C99A2E]/60" />
+          <span className="absolute left-[46%] top-[24%] h-1.5 w-1.5 rounded-full bg-[#E04550]/45" />
+        </div>
+      )}
     </div>
   );
 }
@@ -281,9 +387,91 @@ export default function NewYearOffersPage({
     [overrideConfig, settings.newYearOffer, settings.heroImage],
   );
 
+  const [countdown, setCountdown] = useState<CountdownParts>(() =>
+    getCountdownParts(Date.now(), NEW_YEAR_2027_CAIRO_MS),
+  );
+  const isAfterMidnight = countdown.remainingMs <= 0;
+  const [mountSeasonal, setMountSeasonal] = useState<boolean>(() => Date.now() < NEW_YEAR_2027_CAIRO_MS);
+
+  useEffect(() => {
+    const initial = getCountdownParts(Date.now(), NEW_YEAR_2027_CAIRO_MS);
+    setCountdown(initial);
+    if (initial.remainingMs <= 0) {
+      setMountSeasonal(false);
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      const next = getCountdownParts(Date.now(), NEW_YEAR_2027_CAIRO_MS);
+      setCountdown(next);
+      if (next.remainingMs <= 0) {
+        window.clearInterval(timer);
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!isAfterMidnight || !mountSeasonal) return;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) {
+      setMountSeasonal(false);
+      return;
+    }
+    const fadeTimer = window.setTimeout(() => setMountSeasonal(false), SEASONAL_FADE_MS);
+    return () => window.clearTimeout(fadeTimer);
+  }, [isAfterMidnight, mountSeasonal]);
+
+  const pickHeroField = (raw: string | undefined, legacyValues: string[], fallback: string) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return fallback;
+    if (legacyValues.includes(clean)) return fallback;
+    return clean;
+  };
+
+  const badgeText = isAfterMidnight
+    ? pickHeroField(settings.heroBadge, ['مجموعة 2026'], 'أفضل عروض ومنتجات New Tech')
+    : offer.badgeText;
+  const heroTitle = isAfterMidnight
+    ? pickHeroField(settings.heroTitle, ['New Tech-نــيــو تيـك'], 'تسوق أفضل المنتجات من New Tech')
+    : offer.title;
+  const heroSubtitle = isAfterMidnight
+    ? pickHeroField(
+        settings.heroText,
+        ['سماعات، امبليفايرات ،مايكات، وإكسسوارات صوت بجودة احترافية — مع توصيل سريع لكل المحافظات.'],
+        'اكتشف أفضل أنظمة الصوت والسماعات الاحترافية وأجهزة الأمبليفاير والإكسسوارات، بجودة عالية وأسعار مميزة وضمان رسمي وتوصيل سريع لكل المحافظات.',
+      )
+    : offer.subtitle;
+  const primaryCtaLabel = isAfterMidnight
+    ? pickHeroField(settings.heroCta, [], 'تسوق الآن')
+    : offer.heroCtaLabel;
+  const primaryCtaLink = isAfterMidnight ? '/shop' : offer.heroCtaLink;
+  const secondaryCtaLabel = isAfterMidnight
+    ? pickHeroField(settings.heroCta2, ['أجهزة الأمبليفاير'], 'تصفح التصنيفات')
+    : offer.enterStoreLabel;
+  const secondaryCtaLink = isAfterMidnight
+    ? offer.sections.categories && topCategories.length > 0
+      ? '#store-categories'
+      : '/shop'
+    : offer.enterStoreLink;
+  const bottomBoxLine2 = isAfterMidnight
+    ? pickHeroField(
+        settings.heroAccent,
+        ['أهلاً بك في نيو تك.. وجهتك المتكاملة لكل حلول الصوت'],
+        'جودة عالية وأسعار تنافسية',
+      )
+    : 'عام سعيد وعروض استثنائية';
+  const seasonalFadeClass = `transition-opacity duration-500 motion-reduce:transition-none ${
+    isAfterMidnight ? 'opacity-0' : 'opacity-100'
+  }`;
+
   useSeo({
-    title: `${offer.badgeText} | ${settings.storeName || 'New Tech'} - نيو تيك`,
-    description: offer.subtitle,
+    title: `${badgeText} | ${settings.storeName || 'New Tech'} - نيو تيك`,
+    description: heroSubtitle,
     canonicalPath: '/',
     image: offer.bannerImage || settings.heroImage || '/pwa-512x512.png',
   });
@@ -331,72 +519,109 @@ export default function NewYearOffersPage({
         lightHero ? 'text-[#1a1818]' : 'text-white'
       }`}
     >
-      {/* 1. Pure Full-Screen Christmas & New Year 2027 Hero (NO products on this page!) */}
+      {/* 1. Hero Section (same layout & identity before and after 2027-01-01 00:00:00 Africa/Cairo) */}
       {offer.sections.hero && (
         <section className="relative flex flex-1 flex-col items-center justify-center px-4 pb-10 pt-10 md:px-8 md:pb-14 md:pt-14">
-          <HangingOrnamentsAndSnow primary={primary} accent={accent} />
+          <HangingOrnamentsAndSnow
+            primary={primary}
+            accent={accent}
+            showSeasonal={mountSeasonal}
+            fading={isAfterMidnight}
+          />
 
-          {/* Left & Right Christmas Trees */}
-          <ChristmasTreeSvg
-            primary={primary}
-            accent={accent}
-            className="pointer-events-none absolute bottom-0 right-2 hidden w-40 opacity-95 lg:block xl:right-8 xl:w-52"
-          />
-          <ChristmasTreeSvg
-            primary={primary}
-            accent={accent}
-            className="pointer-events-none absolute bottom-0 left-2 hidden w-40 opacity-95 lg:block xl:left-8 xl:w-52"
-          />
+          {/* Left & Right Christmas Trees (removed smoothly after midnight) */}
+          {mountSeasonal && (
+            <>
+              <ChristmasTreeSvg
+                primary={primary}
+                accent={accent}
+                className={`pointer-events-none absolute bottom-0 right-2 hidden w-40 transition-opacity duration-500 motion-reduce:transition-none lg:block xl:right-8 xl:w-52 ${
+                  isAfterMidnight ? 'opacity-0' : 'opacity-95'
+                }`}
+              />
+              <ChristmasTreeSvg
+                primary={primary}
+                accent={accent}
+                className={`pointer-events-none absolute bottom-0 left-2 hidden w-40 transition-opacity duration-500 motion-reduce:transition-none lg:block xl:left-8 xl:w-52 ${
+                  isAfterMidnight ? 'opacity-0' : 'opacity-95'
+                }`}
+              />
+            </>
+          )}
 
           <div className="relative z-10 mx-auto flex w-full max-w-4xl flex-col items-center text-center">
-            {/* Festive Crest Badge */}
+            {/* Crest Badge */}
             <div
               style={{ borderColor: `${accent}70` }}
-              className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 shadow-sm backdrop-blur-md ${
+              className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 shadow-sm backdrop-blur-md transition-colors duration-500 motion-reduce:transition-none ${
                 lightHero ? 'bg-white/85' : 'bg-white/10'
               }`}
             >
-              <Sparkles size={14} style={{ color: accent }} />
+              {mountSeasonal && (
+                <Sparkles
+                  size={14}
+                  style={{ color: accent }}
+                  className={seasonalFadeClass}
+                />
+              )}
               <span
                 style={{ color: primary }}
                 className="font-display text-[12.5px] font-extrabold md:text-[13.5px]"
               >
-                {offer.badgeText}
+                {badgeText}
               </span>
-              <span
-                style={{ backgroundColor: accent }}
-                className="rounded-full px-2 py-0.5 font-display text-[11px] font-black text-white tabular-nums"
-              >
-                2027
-              </span>
+              {mountSeasonal && (
+                <span
+                  style={{ backgroundColor: accent }}
+                  className={`rounded-full px-2 py-0.5 font-display text-[11px] font-black text-white tabular-nums ${seasonalFadeClass}`}
+                >
+                  2027
+                </span>
+              )}
             </div>
 
-            {/* Monumental 2027 Emblem */}
-            <div className="mt-4 flex items-center justify-center gap-3 sm:gap-5">
-              <span
-                className="hidden h-px w-12 sm:block md:w-20"
-                style={{ backgroundImage: `linear-gradient(to left, ${accent}, transparent)` }}
-              />
-              <span
-                dir="ltr"
-                style={{
-                  backgroundImage: `linear-gradient(120deg, ${primary} 15%, ${accent} 92%)`,
-                  WebkitBackgroundClip: 'text',
-                  backgroundClip: 'text',
-                  color: 'transparent',
-                }}
-                className="font-display text-[clamp(4rem,13vw,7.4rem)] font-black leading-none tracking-tight drop-shadow-[0_10px_28px_rgba(224,69,80,0.22)] tabular-nums"
+            {/* Monumental 2027 Emblem + Live Cairo Countdown (removed smoothly after midnight) */}
+            {mountSeasonal && (
+              <div
+                className={`mt-4 flex flex-wrap items-center justify-center gap-3 sm:gap-5 ${seasonalFadeClass}`}
               >
-                2027
-              </span>
-              <span
-                className="hidden h-px w-12 sm:block md:w-20"
-                style={{ backgroundImage: `linear-gradient(to right, ${accent}, transparent)` }}
-              />
-            </div>
+                <span
+                  className="hidden h-px w-10 sm:block md:w-16"
+                  style={{ backgroundImage: `linear-gradient(to left, ${accent}, transparent)` }}
+                />
+                <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
+                  <span
+                    dir="ltr"
+                    style={{
+                      backgroundImage: `linear-gradient(120deg, ${primary} 15%, ${accent} 92%)`,
+                      WebkitBackgroundClip: 'text',
+                      backgroundClip: 'text',
+                      color: 'transparent',
+                    }}
+                    className="font-display text-[clamp(3.6rem,12vw,7.4rem)] font-black leading-none tracking-tight drop-shadow-[0_10px_28px_rgba(224,69,80,0.22)] tabular-nums"
+                  >
+                    2027
+                  </span>
+                  <NewYearCountdown
+                    parts={countdown}
+                    primary={primary}
+                    accent={accent}
+                    lightHero={lightHero}
+                  />
+                </div>
+                <span
+                  className="hidden h-px w-10 sm:block md:w-16"
+                  style={{ backgroundImage: `linear-gradient(to right, ${accent}, transparent)` }}
+                />
+              </div>
+            )}
 
-            <h1 className="font-display mt-2 max-w-3xl text-[clamp(1.7rem,4vw,2.9rem)] font-black leading-[1.22] tracking-tight">
-              {offer.title}
+            <h1
+              className={`font-display max-w-3xl text-[clamp(1.7rem,4vw,2.9rem)] font-black leading-[1.22] tracking-tight ${
+                mountSeasonal ? 'mt-2' : 'mt-7'
+              }`}
+            >
+              {heroTitle}
             </h1>
 
             <p
@@ -404,36 +629,46 @@ export default function NewYearOffersPage({
                 lightHero ? 'text-[#5B5150]' : 'text-white/80'
               }`}
             >
-              {offer.subtitle}
+              {heroSubtitle}
             </p>
 
-            {/* Primary CTAs -> directly enters /shop?offers=2027 */}
+            {/* Primary CTAs */}
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               <CampaignLink
-                href={offer.heroCtaLink}
+                href={primaryCtaLink}
                 style={{ backgroundColor: primary }}
                 className="inline-flex h-13 items-center justify-center gap-2 whitespace-nowrap rounded-2xl px-7 text-[15px] font-extrabold text-white shadow-[0_18px_36px_-14px_rgba(224,69,80,0.85)] transition hover:-translate-y-0.5 hover:brightness-105 active:scale-[0.98]"
               >
                 <Tag size={17} />
-                <span>{offer.heroCtaLabel}</span>
+                <span>{primaryCtaLabel}</span>
                 <ArrowLeft size={17} />
               </CampaignLink>
 
               <CampaignLink
-                href={offer.enterStoreLink}
+                href={secondaryCtaLink}
                 className={`inline-flex h-13 items-center justify-center gap-2 whitespace-nowrap rounded-2xl border px-7 text-[14.5px] font-extrabold backdrop-blur-md transition hover:-translate-y-0.5 active:scale-[0.98] ${
                   lightHero
                     ? 'border-white/90 bg-white/75 text-[#1a1818] shadow-[0_12px_28px_-16px_rgba(26,24,24,0.3)] hover:bg-white'
                     : 'border-white/25 bg-white/10 text-white hover:bg-white/20'
                 }`}
               >
-                <span>{offer.enterStoreLabel}</span>
+                <span>{secondaryCtaLabel}</span>
               </CampaignLink>
             </div>
 
-            {/* Mobile/Tablet compact Christmas trees flanking a warm divider */}
-            <div className="mt-7 flex items-end justify-center gap-6 lg:hidden">
-              <ChristmasTreeSvg primary={primary} accent={accent} className="w-20 sm:w-24" />
+            {/* Bottom brand card (flanked by compact trees only before midnight) */}
+            <div
+              className={`mt-7 flex items-end justify-center gap-6 ${
+                mountSeasonal ? 'lg:hidden' : ''
+              }`}
+            >
+              {mountSeasonal && (
+                <ChristmasTreeSvg
+                  primary={primary}
+                  accent={accent}
+                  className={`w-20 sm:w-24 ${seasonalFadeClass}`}
+                />
+              )}
               <div
                 style={{ borderColor: `${accent}55` }}
                 className={`mb-2 rounded-2xl border px-4 py-2.5 text-center backdrop-blur-md ${
@@ -444,10 +679,16 @@ export default function NewYearOffersPage({
                   {settings.storeName || 'New Tech'}
                 </p>
                 <p className="text-[11px] font-bold">
-                  عام سعيد وعروض استثنائية
+                  {bottomBoxLine2}
                 </p>
               </div>
-              <ChristmasTreeSvg primary={primary} accent={accent} className="w-20 sm:w-24" />
+              {mountSeasonal && (
+                <ChristmasTreeSvg
+                  primary={primary}
+                  accent={accent}
+                  className={`w-20 sm:w-24 ${seasonalFadeClass}`}
+                />
+              )}
             </div>
 
             {/* Trust strip */}
@@ -477,14 +718,23 @@ export default function NewYearOffersPage({
 
       {/* 2. Bottom 3D Glass Circular Categories Section (NO product cards!) */}
       {offer.sections.categories && topCategories.length > 0 && (
-        <section className="relative z-10 w-full px-4 pb-14 pt-6 md:px-8 md:pb-20 md:pt-8">
+        <section
+          id="store-categories"
+          className="relative z-10 w-full scroll-mt-20 px-4 pb-14 pt-6 md:px-8 md:pb-20 md:pt-8"
+        >
           <div className="mx-auto w-full max-w-6xl">
             <div className="mb-8 text-center">
               <span
                 style={{ color: primary }}
                 className="inline-flex items-center gap-1.5 text-[12px] font-extrabold"
               >
-                <Sparkles size={14} style={{ color: accent }} />
+                {mountSeasonal && (
+                  <Sparkles
+                    size={14}
+                    style={{ color: accent }}
+                    className={seasonalFadeClass}
+                  />
+                )}
                 <span>أقسام المتجر</span>
               </span>
               <h2 className="font-display mt-1 text-2xl font-black md:text-3xl">

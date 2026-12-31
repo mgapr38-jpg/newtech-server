@@ -159,13 +159,26 @@ function writeSessionCache<T>(key: string, value: T) {
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   pending: 'قيد الانتظار',
   new: 'جديد',
+  pending_deposit: 'معلق دفع deposit',
+  paid: 'مدفوع',
   preparing: 'قيد التحضير',
   shipped: 'تم الشحن',
   done: 'مكتمل',
+  incomplete: 'غير مكتمل',
   cancelled: 'ملغي',
 };
 
-export const ORDER_STATUSES: OrderStatus[] = ['pending', 'new', 'preparing', 'shipped', 'done', 'cancelled'];
+export const ORDER_STATUSES: OrderStatus[] = [
+  'pending',
+  'new',
+  'pending_deposit',
+  'paid',
+  'preparing',
+  'shipped',
+  'done',
+  'incomplete',
+  'cancelled',
+];
 
 export function getRootCategories(categories: Category[]): Category[] {
   const keys = new Set(categories.map((c) => c.key).filter(Boolean));

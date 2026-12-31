@@ -425,9 +425,9 @@ export default function AccountPage() {
 
           {/* Tracking Result Card */}
           {trackingResult && (
-            <div className="mt-6 rounded-3xl border border-black/[0.07] bg-[#FBF6F5] p-4 md:p-6">
+            <div className="mt-6 min-w-0 overflow-hidden rounded-3xl border border-black/[0.07] bg-[#FBF6F5] p-4 md:p-6">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] pb-4">
-                <div>
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[12px] font-bold text-[#9C8A88]">معرف الطلب:</span>
                     <span
@@ -450,10 +450,10 @@ export default function AccountPage() {
                     </button>
                     <OrderStatusBadge status={trackingResult.status} />
                   </div>
-                  <p className="mt-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-[#8C7A78]">
-                    <Clock size={13} />
+                  <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] font-medium text-[#8C7A78]">
+                    <Clock size={13} className="shrink-0" />
                     <span>تاريخ الطلب: {formatDateTime(trackingResult.placedAt)}</span>
-                    <span className="mx-1">·</span>
+                    <span className="mx-0.5">·</span>
                     <span>آخر تحديث: {formatDateTime(trackingResult.updatedAt)}</span>
                   </p>
                 </div>
@@ -470,7 +470,7 @@ export default function AccountPage() {
               {trackingResult.status === 'cancelled' ? (
                 <div className="mt-5 flex items-center gap-3 rounded-2xl border border-stone-300 bg-white p-4 text-stone-700">
                   <XCircle size={22} className="shrink-0 text-stone-500" />
-                  <div>
+                  <div className="min-w-0">
                     <p className="font-display text-[14px] font-extrabold">تم إلغاء هذا الطلب</p>
                     <p className="mt-0.5 text-[12px] font-medium text-[#8C7A78]">
                       إذا كان لديك أي استفسار بخصوص الإلغاء، تواصل معنا عبر خدمة العملاء.
@@ -478,7 +478,7 @@ export default function AccountPage() {
                   </div>
                 </div>
               ) : (
-                <div className="mt-5 grid gap-3 sm:grid-cols-4">
+                <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-4">
                   {TRACKING_STEPS.map((step, idx) => {
                     const Icon = step.icon;
                     const completed = idx <= activeStepIdx;
@@ -486,7 +486,7 @@ export default function AccountPage() {
                     return (
                       <div
                         key={step.key}
-                        className={`relative rounded-2xl border p-3.5 transition ${
+                        className={`relative min-w-0 rounded-2xl border p-3.5 transition ${
                           current
                             ? 'border-primary bg-white shadow-[0_12px_28px_-18px_rgba(224,69,80,0.65)]'
                             : completed
@@ -506,7 +506,7 @@ export default function AccountPage() {
                           >
                             <Icon size={17} />
                           </span>
-                          <div>
+                          <div className="min-w-0">
                             <p className="font-display text-[12.5px] font-extrabold text-[#1a1818]">
                               {step.title}
                             </p>
@@ -520,25 +520,27 @@ export default function AccountPage() {
               )}
 
               {/* Delivery, Payment & Items Summary */}
-              <div className="mt-5 grid gap-4 md:grid-cols-2">
-                <div className="rounded-2xl bg-white p-4 ring-1 ring-black/[0.05]">
+              <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="min-w-0 overflow-hidden rounded-2xl bg-white p-4 ring-1 ring-black/[0.05]">
                   <p className="font-display text-[13px] font-extrabold text-[#1a1818]">تفاصيل الشحن والدفع</p>
-                  <div className="mt-3 space-y-2 text-[12px]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#9C8A88]">طريقة التوصيل:</span>
-                      <span className="font-bold text-[#1a1818]">
+                  <div className="mt-3 space-y-2.5 text-[12px]">
+                    <div className="flex items-start justify-between gap-3">
+                      <span className="shrink-0 text-[#9C8A88]">طريقة التوصيل:</span>
+                      <span className="min-w-0 break-words text-left font-bold text-[#1a1818]">
                         {trackingResult.deliveryLabel || 'توصيل قياسي'}
                         {trackingResult.deliveryDays ? ` (${trackingResult.deliveryDays})` : ''}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#9C8A88]">طريقة الدفع:</span>
-                      <span className="font-bold text-[#1a1818]">{trackingResult.paymentLabel || '—'}</span>
+                    <div className="flex items-start justify-between gap-3">
+                      <span className="shrink-0 text-[#9C8A88]">طريقة الدفع:</span>
+                      <span className="min-w-0 break-words text-left font-bold text-[#1a1818]">
+                        {trackingResult.paymentLabel || '—'}
+                      </span>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#9C8A88]">حالة الدفع:</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="shrink-0 text-[#9C8A88]">حالة الدفع:</span>
                       <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                        className={`inline-flex max-w-full items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
                           trackingResult.paymentVerified
                             ? 'bg-emerald-500/12 text-emerald-700'
                             : 'bg-amber-500/12 text-amber-700'
@@ -546,12 +548,12 @@ export default function AccountPage() {
                       >
                         {trackingResult.paymentVerified ? (
                           <>
-                            <ShieldCheck size={12} />
+                            <ShieldCheck size={12} className="shrink-0" />
                             <span>تم تأكيد الدفع</span>
                           </>
                         ) : (
                           <>
-                            <CreditCard size={12} />
+                            <CreditCard size={12} className="shrink-0" />
                             <span>بانتظار التأكيد / عند الاستلام</span>
                           </>
                         )}
@@ -560,22 +562,22 @@ export default function AccountPage() {
                   </div>
                 </div>
 
-                <div className="rounded-2xl bg-white p-4 ring-1 ring-black/[0.05]">
+                <div className="min-w-0 overflow-hidden rounded-2xl bg-white p-4 ring-1 ring-black/[0.05]">
                   <p className="font-display text-[13px] font-extrabold text-[#1a1818]">
                     المنتجات ({trackingResult.itemsCount})
                   </p>
-                  <div className="mt-2.5 space-y-1.5 text-[12px]">
+                  <div className="mt-2.5 space-y-2 text-[12px]">
                     {trackingResult.itemsSummary.map((item, idx) => (
-                      <div key={`${item.name}-${idx}`} className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium text-[#5B5150]">
-                          {item.name} <span className="text-[#B4A2A0]">×{item.qty}</span>
+                      <div key={`${item.name}-${idx}`} className="flex items-start justify-between gap-3">
+                        <span className="min-w-0 flex-1 break-words font-medium leading-relaxed text-[#5B5150]">
+                          {item.name} <span className="whitespace-nowrap text-[#B4A2A0]">×{item.qty}</span>
                         </span>
                         <span className="shrink-0 font-bold text-[#1a1818] tabular-nums">
                           {money(item.price * item.qty)}
                         </span>
                       </div>
                     ))}
-                    <div className="mt-2 flex items-center justify-between border-t border-black/[0.06] pt-2 text-[11.5px] text-[#8C7A78]">
+                    <div className="mt-2 flex items-center justify-between gap-2 border-t border-black/[0.06] pt-2 text-[11.5px] text-[#8C7A78]">
                       <span>الشحن</span>
                       <span className="font-bold tabular-nums">{money(trackingResult.delivery)}</span>
                     </div>
@@ -584,9 +586,13 @@ export default function AccountPage() {
               </div>
 
               {(whatsappClean || matchedTrackedOrder) && (
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white p-3.5 ring-1 ring-black/[0.05]">
-                  <p className="text-[12px] font-bold text-[#5B5150]">
-                    هل لديك استفسار عن الطلب <span dir="ltr">{trackingResult.orderNo}</span>؟
+                <div className="mt-4 flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-2xl bg-white p-3.5 ring-1 ring-black/[0.05]">
+                  <p className="min-w-0 break-words text-[12px] font-bold text-[#5B5150]">
+                    هل لديك استفسار عن الطلب{' '}
+                    <span dir="ltr" className="inline-block whitespace-nowrap font-extrabold text-[#1a1818] tabular-nums">
+                      {trackingResult.orderNo}
+                    </span>
+                    ؟
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     {matchedTrackedOrder &&

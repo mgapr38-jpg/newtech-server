@@ -179,7 +179,16 @@ export interface CartItem {
   qty: number;
 }
 
-export type OrderStatus = 'pending' | 'new' | 'preparing' | 'shipped' | 'done' | 'cancelled';
+export type OrderStatus =
+  | 'pending'
+  | 'new'
+  | 'pending_deposit'
+  | 'paid'
+  | 'preparing'
+  | 'shipped'
+  | 'done'
+  | 'incomplete'
+  | 'cancelled';
 
 export interface OrderCustomer {
   name: string;

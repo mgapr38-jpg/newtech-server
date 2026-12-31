@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowDown,
   ArrowRight,
@@ -40,9 +41,10 @@ import { useSeo } from '../utils/seo';
 import AdminTrashPanel from './AdminTrashPanel';
 import AdminSettingsSections from './AdminSettingsSections';
 import AdminFooterSettings from './AdminFooterSettings';
+import AdminAppwriteStats from './AdminAppwriteStats';
 import type { Category, Order, OrderStatus, Product, StoreSettings, TrashedProduct } from '../types';
 
-type AdminTab = 'products' | 'trash' | 'categories' | 'orders' | 'footer' | 'settings';
+type AdminTab = 'products' | 'trash' | 'categories' | 'orders' | 'footer' | 'appwrite' | 'settings';
 
 const CACHE_VERSION_STORAGE_KEY = 'newtech_cache_version';
 
@@ -1013,6 +1015,7 @@ export default function AdminPage() {
     { id: 'categories', label: 'التصنيفات', count: categories.length, icon: LayoutGrid },
     { id: 'orders', label: 'الطلبات', count: orders.length, icon: Package },
     { id: 'footer', label: 'إعدادات التذييل', icon: PanelBottom },
+    { id: 'appwrite', label: 'تحليل Appwrite', icon: Activity },
     { id: 'settings', label: 'الإعدادات', icon: Settings },
   ];
 
@@ -1844,6 +1847,11 @@ export default function AdminPage() {
             }}
             onError={showError}
           />
+        )}
+
+        {/* ==================== APPWRITE STATS TAB ==================== */}
+        {tab === 'appwrite' && (
+          <AdminAppwriteStats adminFetch={adminFetch} onError={showError} />
         )}
 
         {/* ==================== SETTINGS TAB ==================== */}
